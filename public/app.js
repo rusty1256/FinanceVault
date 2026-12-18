@@ -877,7 +877,7 @@ function spendCard() {
     const budget = sectionYearly(s) / 12;
     totBudget += budget;
     const b = bySec.get(s.id);
-    if (!b && !budget) continue;
+    if (!b) continue; // only sections with something logged this month
     const spent = b?.spent || 0;
     rows.push(h('div', { class: 'sp-row' },
       h('div', { class: 'sp-line' }, h('strong', {}, s.name),
