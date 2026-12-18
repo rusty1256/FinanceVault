@@ -3,7 +3,7 @@ import {
 } from './crypto.js';
 import {
   FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
-  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD,
+  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD, fixedMonthly,
 } from './model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -708,7 +708,7 @@ function sectionCard(s, sIdx) {
     };
     const next = nextOccurrence(it.nextDue, it.freq);
     const pc = priceChange(it);
-    const st = statsFor(it);
+    const st = it.fixed ? null : statsFor(it);
     const open = S.open.has(it.id);
     const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
     return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : ''), style: tag ? { '--tag': tag.color } : null },
@@ -727,7 +727,12 @@ function sectionCard(s, sIdx) {
           title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}`,
         }, `${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}%`) : null),
         st ? h('div', { class: 'actual', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short}`, trendBadge(st)) : null),
-      h('td', { class: 'c-freq' }, freqIn(`it-f-${it.id}`, it.freq, (v) => setFreq(it, v))),
+      h('td', { class: 'c-freq' }, freqIn(`it-f-${it.id}`, it.freq, (v) => setFreq(it, v)),
+        h('label', { class: 'fixed-tick', title: 'Fixed price: counted in Spending automatically every month. Untick for bills that vary, and log what they actually cost.' },
+          h('input', {
+            type: 'checkbox', checked: it.fixed, dataset: { k: `it-fx-${it.id}` },
+            onchange: (e) => { it.fixed = e.target.checked; it.fixedSince = it.fixed ? (it.fixedSince || today().slice(0, 7)) : ''; changed(); render(); },
+          }), 'Fixed')),
       ...periodCells(toYearly(it.amount, it.freq)),
       hasGroups ? h('td', { class: 'c-grp' }, h('select', {
         class: 'grpsel', title: 'Group', 'aria-label': 'Group', dataset: { k: `it-g-${it.id}` }, value: groupOf(it),
@@ -878,22 +883,30 @@ function spendCard() {
   const list = S.data.entries.filter((e) => e.date.startsWith(key))
     .sort((a, b) => b.date.localeCompare(a.date));
   const bySec = new Map();
-  for (const e of list) {
-    const { s, it } = entryLoc(e);
+  const add = (s, it, v) => {
     const k = s?.id || '';
     if (!bySec.has(k)) bySec.set(k, { spent: 0, items: new Map() });
     const b = bySec.get(k);
-    b.spent += amt(e);
+    b.spent += v;
     const ik = it?.id || '';
-    b.items.set(ik, (b.items.get(ik) || 0) + amt(e));
+    b.items.set(ik, (b.items.get(ik) || 0) + v);
+  };
+  for (const e of list) { const { s, it } = entryLoc(e); add(s, it, amt(e)); }
+  // Fixed-price items count automatically, unless something was logged for them this month.
+  const logged = new Set(list.map((e) => e.item).filter(Boolean));
+  const autos = [];
+  for (const s of S.data.sections) for (const it of s.items) {
+    const v = logged.has(it.id) ? 0 : fixedMonthly(it, key);
+    if (v > 0) { autos.push({ s, it, v }); add(s, it, v); }
   }
+  const autoIds = new Set(autos.map((a) => a.it.id));
   const rows = [];
   let totBudget = 0;
   for (const s of S.data.sections) {
     const budget = sectionYearly(s) / 12;
     totBudget += budget;
     const b = bySec.get(s.id);
-    if (!b) continue; // only sections with something logged this month
+    if (!b) continue; // only sections with something spent this month
     const spent = b?.spent || 0;
     rows.push(h('div', { class: 'sp-row' },
       h('div', { class: 'sp-line' }, h('strong', {}, s.name),
@@ -903,16 +916,18 @@ function spendCard() {
       const it = ik ? s.items.find((x) => x.id === ik) : null;
       const ib = it ? toYearly(it.amount, it.freq) / 12 : 0;
       const infrequent = it && ['quarterly', 'halfyearly', 'yearly'].includes(it.freq);
+      const auto = it && autoIds.has(it.id);
       rows.push(h('div', { class: 'sp-row sub' },
         h('div', { class: 'sp-line' }, h('span', {}, it ? itemLabel(s, it) : 'Other'),
           h('span', { class: 'sp-fig' }, money(v), it ? h('span', { class: 'muted' },
-            !ib ? ' · no budget' : infrequent ? ` · bill ${money(it.amount)} ${FREQ[it.freq].label.toLowerCase()}` : ` of ${money(ib)}`) : null,
-            it ? trendBadge(statsFor(it)) : null))));
+            !ib ? ' · no budget' : auto ? '' : infrequent ? ` · bill ${money(it.amount)} ${FREQ[it.freq].label.toLowerCase()}` : ` of ${money(ib)}`) : null,
+            it && !it.fixed ? trendBadge(statsFor(it)) : null,
+            auto ? h('span', { class: 'auto-tag', title: 'Fixed price, added automatically' }, 'fixed') : null))));
     }
   }
   const orphan = bySec.get('');
   if (orphan) rows.push(h('div', { class: 'sp-row' }, h('div', { class: 'sp-line' }, h('strong', {}, 'Other'), h('span', { class: 'sp-fig' }, money(orphan.spent)))));
-  const total = list.reduce((t, e) => t + amt(e), 0);
+  const total = list.reduce((t, e) => t + amt(e), 0) + autos.reduce((t, a) => t + a.v, 0);
   const isNow = key === today().slice(0, 7);
   return h('section', { class: 'card', id: 'card-spend' },
     h('div', { class: 'card-head spend-head' },
@@ -929,8 +944,14 @@ function spendCard() {
         h('div', { class: 'sp-line' }, h('strong', {}, 'Total'),
           h('span', { class: 'sp-fig' }, money(total), h('span', { class: 'muted' }, ` of ${money(totBudget)} budgeted`))),
         bar(total, totBudget)),
-      list.length ? rows : h('p', { class: 'muted small' }, `Nothing logged for ${monthLabel(key)}. Tap + to record a bill or a shop.`),
-      list.length ? h('div', { class: 'entries' }, h('div', { class: 'label' }, `Entries (${list.length})`), list.map((e) => entryRow(e))) : null));
+      rows.length ? rows : h('p', { class: 'muted small' }, `Nothing logged for ${monthLabel(key)}. Tap + to record a bill or a shop.`),
+      list.length ? h('div', { class: 'entries' }, h('div', { class: 'label' }, `Entries (${list.length})`), list.map((e) => entryRow(e))) : null,
+      autos.length ? h('details', { class: 'entries autos' },
+        h('summary', { class: 'label' }, `Fixed, added automatically (${autos.length}) · ${money(autos.reduce((t, a) => t + a.v, 0))}`),
+        autos.map(({ s, it, v }) => h('div', { class: 'entry auto' },
+          h('span', { class: 'e-date' }, 'Monthly'),
+          h('span', { class: 'e-what' }, itemLabel(s, it), h('span', { class: 'muted' }, ` · ${s.name}`)),
+          h('span', { class: 'e-amt' }, money(v))))) : null));
 }
 
 function loggedList(it) {
@@ -984,7 +1005,7 @@ function openLog(init = {}) {
     updRow.hidden = !loc;
     if (!loc) { info.textContent = ''; return; }
     const prev = S.data.entries.filter((e) => e.item === loc.it.id && e.id !== existing?.id).sort((a, b) => b.date.localeCompare(a.date))[0];
-    info.textContent = (Number(loc.it.amount) > 0 ? `Budgeted ${money(Number(loc.it.amount))} ${FREQ[loc.it.freq].label.toLowerCase()}` : 'No budgeted amount yet')
+    info.textContent = (loc.it.fixed ? 'Fixed price, counted automatically each month. Logging an amount replaces it for that month. ' : '') + (Number(loc.it.amount) > 0 ? `Budgeted ${money(Number(loc.it.amount))} ${FREQ[loc.it.freq].label.toLowerCase()}` : 'No budgeted amount yet')
       + (prev ? ` · last logged ${money(amt(prev))} on ${fmtShort(prev.date)}` : '');
   };
   sel.addEventListener('change', showInfo);

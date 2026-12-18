@@ -63,6 +63,8 @@ export function migrateData(d) {
       it.history ??= [];
       it.group ??= '';
       it.nextDue ??= '';
+      it.fixed = Boolean(it.fixed); // fixed price: counted in Spending automatically each month
+      it.fixedSince ??= '';
       if (!Array.isArray(it.tags)) it.tags = it.tag ? [it.tag] : [];
       delete it.tag;
       if (it.due) {
@@ -366,3 +368,24 @@ export function actualStats(entries, it, todayIso = today()) {
 
 /** The item's amount (in its own frequency) that matches an average per period. */
 export const amountFromAverage = (avg, per, freq) => Math.round(((avg * FREQ[per].per) / FREQ[freq].per) * 100) / 100;
+
+// ---------------------------------------------------------- fixed items
+
+/** The item's { amount, freq } in effect on a date, using its price history ("was X until date"). */
+export function priceAt(it, iso) {
+  const hist = [...(it.history || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const h = hist.find((p) => p.date > iso);
+  return h ? { amount: h.amount, freq: h.freq } : { amount: it.amount, freq: it.freq };
+}
+
+/**
+ * What a fixed-price item adds to a month automatically: its monthly amount (at the month's
+ * closing price), from the month
+ * it was marked fixed up to the current month. 0 for variable items and future months.
+ */
+export function fixedMonthly(it, monthKey, nowMonth = today().slice(0, 7)) {
+  if (!it.fixed || !it.fixedSince || monthKey < it.fixedSince || monthKey > nowMonth) return 0;
+  // The price at the end of the month (or today, for the current month).
+  const p = priceAt(it, monthKey === nowMonth ? today() : monthKey + '-31');
+  return Math.round((toYearly(p.amount, p.freq) / 12) * 100) / 100;
+}
