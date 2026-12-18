@@ -354,3 +354,10 @@ button.danger { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 5
 tr.item.excluded td.num { opacity: .45; text-decoration: line-through; }
 .chip.excl { border-style: dashed; }
 .tag-excl { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 14px; color: var(--muted); cursor: pointer; }
+
+/* Items with a "cancelled" tag, when shown */
+tr.item.cancelled td:not(.c-act):not(.tagcell) { opacity: .55; }
+tr.item.cancelled input.item-in { text-decoration: line-through; }
+.tag-excl.show-cancelled { margin-top: 8px; color: var(--text); }
+.tag-row { flex-wrap: wrap; }
+.tag-row input[type=text] { flex: 1 1 140px; min-width: 0; width: auto; }

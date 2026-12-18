@@ -35,6 +35,13 @@ const S = {
 const COLLAPSE_KEY = 'financevault:collapsed';
 const collapsed = new Set((() => { try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '[]'); } catch { return []; } })());
 const isCollapsed = (id) => collapsed.has(id);
+// Whether items with a "cancelled" tag are shown is also a per-device choice.
+const SHOW_CANCELLED_KEY = 'financevault:showCancelled';
+let showCancelled = localStorage.getItem(SHOW_CANCELLED_KEY) === '1';
+function setShowCancelled(on) {
+  showCancelled = on;
+  localStorage.setItem(SHOW_CANCELLED_KEY, on ? '1' : '0');
+}
 function setCollapsed(id, on) {
   if (on) collapsed.add(id); else collapsed.delete(id);
   localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed]));
@@ -496,7 +503,11 @@ const periodCells = (yearly, cls = '') =>
 
 const tagById = (id) => S.data.tags.find((t) => t.id === id);
 /** The tag (if any) that leaves this item out of the totals. */
-const excludedBy = (it) => (it.tags || []).map(tagById).find((t) => t?.exclude);
+const excludedBy = (it) => (it.tags || []).map(tagById).find((t) => t?.exclude || t?.cancel);
+/** True when the item has a "cancelled" tag. */
+const isCancelled = (it) => (it.tags || []).some((id) => tagById(id)?.cancel);
+/** Items shown in the tables: cancelled ones only when "Show cancelled items" is on. */
+const shown = (it) => showCancelled || !isCancelled(it);
 /** Yearly amount the item adds to totals: 0 when one of its tags leaves it out. */
 const countedYearly = (it) => (excludedBy(it) ? 0 : toYearly(it.amount, it.freq));
 const sectionYearly = (s) => s.items.reduce((sum, i) => sum + countedYearly(i), 0);
@@ -552,7 +563,7 @@ function upcomingCard() {
   const list = [];
   let anyDates = false;
   for (const s of S.data.sections) for (const it of s.items) {
-    if (!it.nextDue) continue;
+    if (!it.nextDue || isCancelled(it)) continue;
     anyDates = true;
     const d = nextOccurrence(it.nextDue, it.freq);
     if (!d) continue;
@@ -581,8 +592,9 @@ function upcomingCard() {
 function tagLegend() {
   if (!S.data.tags.length) return null;
   return h('div', { class: 'legend' }, S.data.tags.map((t) =>
-    h('span', { class: 'chip' + (t.exclude ? ' excl' : ''), style: { '--tag': t.color }, title: t.exclude ? 'Items with this tag are left out of the totals' : null },
-      h('i'), t.name, t.exclude ? h('span', { class: 'muted' }, ' · not in totals') : null)));
+    h('span', { class: 'chip' + (t.exclude || t.cancel ? ' excl' : ''), style: { '--tag': t.color },
+      title: t.cancel ? 'Items with this tag are left out of the totals and hidden (Settings → Show cancelled items)' : t.exclude ? 'Items with this tag are left out of the totals' : null },
+    h('i'), t.name, t.cancel ? h('span', { class: 'muted' }, showCancelled ? ' · shown' : ' · hidden') : t.exclude ? h('span', { class: 'muted' }, ' · not in totals') : null)));
 }
 
 function offsetCard() {
@@ -717,7 +729,7 @@ function sectionCard(s, sIdx) {
     const open = S.open.has(it.id);
     const excl = excludedBy(it);
     const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
-    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : '') + (excl ? ' excluded' : ''), title: excl ? `Not counted in totals (tag "${excl.name}")` : null, style: tag ? { '--tag': tag.color } : null },
+    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : '') + (excl ? ' excluded' : '') + (isCancelled(it) ? ' cancelled' : ''), title: excl ? `${excl.cancel ? 'Cancelled: not' : 'Not'} counted in totals (tag "${excl.name}")` : null, style: tag ? { '--tag': tag.color } : null },
       h('td', { class: 'tagcell c-tag' }, tagButton(it, tags)),
       h('td', { class: 'c-name' }, textIn(`it-n-${it.id}`, it.name, (v) => (it.name = v), { placeholder: 'Item', class: 'item-in', 'aria-label': 'Item' })),
       h('td', { class: 'c-prov' }, textIn(`it-p-${it.id}`, it.provider, (v) => (it.provider = v), { placeholder: 'Provider', class: 'prov-in', 'aria-label': 'Provider' })),
@@ -763,9 +775,10 @@ function sectionCard(s, sIdx) {
     open ? detailsRow(it) : null];
   };
 
-  const ungrouped = s.items.filter((it) => !groupOf(it));
+  const ungrouped = s.items.filter((it) => !groupOf(it) && shown(it));
+  const hiddenCount = s.items.filter((it) => !shown(it)).length;
   const groupBlocks = groups.map((g, gIdx) => {
-    const items = s.items.filter((it) => it.group === g.id);
+    const items = s.items.filter((it) => it.group === g.id && shown(it));
     const gy = items.reduce((sum, it) => sum + countedYearly(it), 0);
     const moveGroup = (d) => { const j = gIdx + d; if (j < 0 || j >= groups.length) return; [groups[gIdx], groups[j]] = [groups[j], groups[gIdx]]; changed(); render(); };
     return [
@@ -808,7 +821,7 @@ function sectionCard(s, sIdx) {
       }, folded ? '▸' : '▾'),
       h('input', { class: 'title-in', type: 'text', 'aria-label': 'Section name', dataset: { k: `s-n-${s.id}` }, value: s.name, onchange: commit((v) => (s.name = v.trim() || 'Untitled')) }),
       h('input', { class: 'acct-in', type: 'text', placeholder: 'Acct', title: 'Account it is paid from', 'aria-label': 'Account', dataset: { k: `s-a-${s.id}` }, value: s.account || '', onchange: commit((v) => (s.account = v.trim())) }),
-      h('span', { class: 'muted' }, `${money(y / 12)} / month · ${s.items.length} item${s.items.length === 1 ? '' : 's'}`),
+      h('span', { class: 'muted' }, `${money(y / 12)} / month · ${s.items.length - hiddenCount} item${s.items.length - hiddenCount === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} cancelled hidden` : ''}`),
       h('div', { class: 'spacer' }),
       h('button', { class: 'icon', title: 'Move section up', 'aria-label': 'Move section up', onclick: () => move(-1) }, '↑'),
       h('button', { class: 'icon', title: 'Move section down', 'aria-label': 'Move section down', onclick: () => move(1) }, '↓'),
@@ -985,7 +998,7 @@ function openLog(init = {}) {
   const existing = init.id ? S.data.entries.find((e) => e.id === init.id) : null;
   const recent = [];
   for (const e of [...S.data.entries].reverse()) {
-    if (e.item && itemLoc(e.item) && !recent.includes(e.item)) recent.push(e.item);
+    if (e.item && itemLoc(e.item) && !isCancelled(itemLoc(e.item).it) && !recent.includes(e.item)) recent.push(e.item);
     if (recent.length >= 6) break;
   }
   const start = existing ? (itemLoc(existing.item) ? 'i:' + existing.item : existing.section ? 's:' + existing.section : '')
@@ -995,7 +1008,7 @@ function openLog(init = {}) {
     h('option', { value: '' }, 'Choose…'),
     recent.length ? h('optgroup', { label: 'Recent' }, recent.map((id) => { const { s, it } = itemLoc(id); return h('option', { value: 'i:' + id }, `${itemLabel(s, it)} (${s.name})`); })) : null,
     S.data.sections.map((s) => h('optgroup', { label: s.name },
-      s.items.map((it) => h('option', { value: 'i:' + it.id }, itemLabel(s, it))),
+      s.items.filter((it) => !isCancelled(it) || existing?.item === it.id).map((it) => h('option', { value: 'i:' + it.id }, itemLabel(s, it))),
       h('option', { value: 's:' + s.id }, `Other (${s.name})`))));
   sel.value = start;
   const amount = h('input', { id: 'log-amount', type: 'text', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off', value: existing ? amt(existing).toFixed(2) : '' });
@@ -1261,7 +1274,9 @@ function renderSettings() {
     h('input', { type: 'color', value: t.color, 'aria-label': 'Colour', onchange: (e) => { t.color = e.target.value; changed(); render(); } }),
     h('input', { type: 'text', value: t.name, 'aria-label': 'Tag name', onchange: (e) => { t.name = e.target.value.trim() || 'Tag'; changed(); render(); } }),
     h('label', { class: 'tag-excl', title: 'Items with this tag still show in their section, but are not added to any totals or budgets.' },
-      h('input', { type: 'checkbox', checked: t.exclude, onchange: (e) => { t.exclude = e.target.checked; changed(); render(); } }), 'Leave out of totals'),
+      h('input', { type: 'checkbox', checked: t.exclude || t.cancel, disabled: t.cancel, onchange: (e) => { t.exclude = e.target.checked; changed(); render(); } }), 'Leave out of totals'),
+    h('label', { class: 'tag-excl', title: 'Cancelled: items keep their values but are left out of the totals and hidden, unless "Show cancelled items" is ticked.' },
+      h('input', { type: 'checkbox', checked: t.cancel, onchange: (e) => { t.cancel = e.target.checked; changed(); render(); renderSettings(); } }), 'Cancelled'),
     h('button', {
       class: 'icon', title: 'Delete tag', 'aria-label': 'Delete tag',
       onclick: () => {
@@ -1348,6 +1363,9 @@ function renderSettings() {
 
     h('fieldset', {}, h('legend', {}, 'Tags'),
       tagRows,
+      h('label', { class: 'tag-excl show-cancelled', title: 'Only changes this device.' },
+        h('input', { type: 'checkbox', id: 'show-cancelled', checked: showCancelled, onchange: (e) => { setShowCancelled(e.target.checked); render(); } }),
+        'Show cancelled items (this device)'),
       h('button', {
         class: 'link',
         onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },

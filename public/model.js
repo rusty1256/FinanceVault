@@ -26,6 +26,7 @@ export function blankData() {
       { id: uid(), name: 'Core expenditure', color: TAG_COLORS[1] },
       { id: uid(), name: 'Want', color: TAG_COLORS[2] },
       { id: uid(), name: 'Re-visit', color: TAG_COLORS[3] },
+      { id: uid(), name: 'Cancelled', color: '#6b7280', cancel: true },
     ],
     income: [],
     entries: [],
@@ -42,7 +43,16 @@ export const newItem = (group = '') =>
 export function migrateData(d) {
   d.settings ??= { idleMinutes: 10 };
   d.tags ??= [];
-  for (const t of d.tags) t.exclude = Boolean(t.exclude); // tag that leaves its items out of the totals
+  for (const t of d.tags) {
+    t.exclude = Boolean(t.exclude); // tag that leaves its items out of the totals
+    t.cancel = Boolean(t.cancel); // cancelled: out of the totals and hidden unless "Show cancelled items" is on
+  }
+  // Give older vaults a Cancelled tag once (not again if it is deleted later). A fixed id
+  // means two devices upgrading at the same time merge into one tag, not two.
+  if (!d.settings.cancelSeeded) {
+    if (!d.tags.some((t) => t.cancel)) d.tags.push({ id: 'cancelled', name: 'Cancelled', color: '#6b7280', exclude: false, cancel: true });
+    d.settings.cancelSeeded = true;
+  }
   d.income ??= [];
   d.sections ??= [];
   // Logged actual spending: { id, date: 'YYYY-MM-DD', section, item, amount, note, by }
