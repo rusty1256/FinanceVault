@@ -23,6 +23,7 @@ const S = {
   undo: [], redo: [], lastSnap: '',
   open: new Set(), // item ids with the details row open
   tagPicker: null, // item id whose tag picker is open
+  month: today().slice(0, 7), // month shown in the Spending card
   status: { text: 'Saved · encrypted', kind: 'ok' },
   lastActive: Date.now(),
 };
@@ -430,7 +431,7 @@ function updateUndoButtons() {
 }
 
 function onKey(e) {
-  if (!(e.ctrlKey || e.metaKey) || $('settings').open) return;
+  if (!(e.ctrlKey || e.metaKey) || $('settings').open || $('logdlg').open) return;
   const k = e.key.toLowerCase();
   if (k !== 'z' && k !== 'y') return;
   // Let text fields undo their own typing; otherwise undo the last change.
@@ -453,9 +454,10 @@ function render({ keepTyping = false } = {}) {
   const a = document.activeElement;
   const focus = a?.dataset?.k ? { k: a.dataset.k, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
   const picker = S.tagPicker ? tagPickerEl() : null;
-  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar(), jumpBar()), h('div', { class: 'content' },
-    kpis(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
-    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()), picker].filter(Boolean));
+  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' },
+    kpis(), spendCard(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
+    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()), picker,
+    h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+')].filter(Boolean));
   updateUndoButtons();
   positionTagPicker();
   if (focus) {
@@ -690,7 +692,8 @@ function sectionCard(s, sIdx) {
               class: 'icon', title: 'Remove entry', 'aria-label': 'Remove entry',
               onclick: () => { it.history.splice(it.history.indexOf(p), 1); changed(); render(); },
             }, '✕'))))
-          : h('p', { class: 'muted small' }, 'Changes to the amount are recorded here automatically.')))));
+          : h('p', { class: 'muted small' }, 'Changes to the amount are recorded here automatically.')),
+      loggedList(it))));
 
   const itemRow = (it) => {
     const tags = (it.tags || []).map(tagById).filter(Boolean);
@@ -706,7 +709,7 @@ function sectionCard(s, sIdx) {
     const next = nextOccurrence(it.nextDue, it.freq);
     const pc = priceChange(it);
     const open = S.open.has(it.id);
-    const hasDetails = Boolean(it.notes) || it.history?.length > 0;
+    const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
     return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : ''), style: tag ? { '--tag': tag.color } : null },
       h('td', { class: 'tagcell c-tag' }, tagButton(it, tags)),
       h('td', { class: 'c-name' }, textIn(`it-n-${it.id}`, it.name, (v) => (it.name = v), { placeholder: 'Item', class: 'item-in', 'aria-label': 'Item' })),
@@ -735,7 +738,7 @@ function sectionCard(s, sIdx) {
       }, h('option', { value: '' }, 'No group'), groups.map((g) => h('option', { value: g.id }, g.name)))) : null,
       h('td', { class: 'row-actions c-act' },
         h('button', {
-          class: 'icon' + (hasDetails ? ' has' : '') + (open ? ' on' : ''), title: 'Notes and price history', 'aria-label': 'Notes and price history', 'aria-expanded': String(open),
+          class: 'icon' + (hasDetails ? ' has' : '') + (open ? ' on' : ''), title: 'Notes, price history and logged spending', 'aria-label': 'Notes, price history and logged spending', 'aria-expanded': String(open),
           onclick: () => { if (open) S.open.delete(it.id); else S.open.add(it.id); render(); },
         }, '☰'),
         h('button', { class: 'icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => moveItem(-1) }, '↑'),
@@ -820,25 +823,188 @@ function sectionCard(s, sIdx) {
         h('tr', { class: 'total' }, h('td', { class: 'tagcell' }), h('td', { colspan: 5, class: 'c-gname' }, 'Total'), ...periodCells(y), hasGroups ? h('td', { class: 'c-grp' }) : null, h('td', { class: 'c-act' }))))));
 }
 
-function jumpBar() {
-  const go = (id, expandId) => () => {
-    S.tagPicker = null;
-    if (expandId && isCollapsed(expandId)) { setCollapsed(expandId, false); render(); }
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+// ------------------------------------------------------- spending log
+
+const amt = (e) => Number(e.amount) || 0;
+function itemLoc(id) {
+  if (!id) return null;
+  for (const s of S.data.sections) { const it = s.items.find((x) => x.id === id); if (it) return { s, it }; }
+  return null;
+}
+function entryLoc(e) {
+  const loc = itemLoc(e.item);
+  return { s: loc?.s || S.data.sections.find((x) => x.id === e.section) || null, it: loc?.it || null };
+}
+const userName = (id) => S.users.find((u) => u.id === id)?.name || '';
+const monthLabel = (key) => new Date(+key.slice(0, 4), +key.slice(5, 7) - 1, 1).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' });
+const shiftMonth = (key, d) => isoDate(new Date(+key.slice(0, 4), +key.slice(5, 7) - 1 + d, 1)).slice(0, 7);
+const fmtShort = (iso) => fmtDay(new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)));
+const itemLabel = (s, it) => [s.groups.find((g) => g.id === it.group)?.name, it.name || 'Untitled'].filter(Boolean).join(' › ');
+const bar = (spent, budget) => {
+  const over = budget > 0 ? spent > budget + 0.005 : spent > 0;
+  const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : (spent > 0 ? 100 : 0);
+  return h('div', { class: 'bar' + (over ? ' over' : '') }, h('i', { style: { '--w': pct.toFixed(1) + '%' } }));
+};
+
+function entryRow(e, { showItem = true } = {}) {
+  const { s, it } = entryLoc(e);
+  const what = it ? itemLabel(s, it) : s ? `Other (${s.name})` : 'Other';
+  const who = userName(e.by);
+  return h('button', { class: 'entry', onclick: () => openLog({ id: e.id }), title: 'Edit' },
+    h('span', { class: 'e-date' }, fmtShort(e.date)),
+    h('span', { class: 'e-what' }, showItem ? what : null, e.note ? h('span', { class: 'muted' }, (showItem ? ' · ' : '') + e.note) : null,
+      who && S.users.length > 1 ? h('span', { class: 'muted' }, ` · ${who}`) : null),
+    h('span', { class: 'e-amt' }, money(amt(e))));
+}
+
+function spendCard() {
+  const key = S.month;
+  const list = S.data.entries.filter((e) => e.date.startsWith(key))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const bySec = new Map();
+  for (const e of list) {
+    const { s, it } = entryLoc(e);
+    const k = s?.id || '';
+    if (!bySec.has(k)) bySec.set(k, { spent: 0, items: new Map() });
+    const b = bySec.get(k);
+    b.spent += amt(e);
+    const ik = it?.id || '';
+    b.items.set(ik, (b.items.get(ik) || 0) + amt(e));
+  }
+  const rows = [];
+  let totBudget = 0;
+  for (const s of S.data.sections) {
+    const budget = sectionYearly(s) / 12;
+    totBudget += budget;
+    const b = bySec.get(s.id);
+    if (!b && !budget) continue;
+    const spent = b?.spent || 0;
+    rows.push(h('div', { class: 'sp-row' },
+      h('div', { class: 'sp-line' }, h('strong', {}, s.name),
+        h('span', { class: 'sp-fig' }, money(spent), h('span', { class: 'muted' }, budget ? ` of ${money(budget)}` : ' · no budget'))),
+      bar(spent, budget)));
+    if (b) for (const [ik, v] of b.items) {
+      const it = ik ? s.items.find((x) => x.id === ik) : null;
+      const ib = it ? toYearly(it.amount, it.freq) / 12 : 0;
+      const infrequent = it && ['quarterly', 'halfyearly', 'yearly'].includes(it.freq);
+      rows.push(h('div', { class: 'sp-row sub' },
+        h('div', { class: 'sp-line' }, h('span', {}, it ? itemLabel(s, it) : 'Other'),
+          h('span', { class: 'sp-fig' }, money(v), it ? h('span', { class: 'muted' },
+            !ib ? ' · no budget' : infrequent ? ` · bill ${money(it.amount)} ${FREQ[it.freq].label.toLowerCase()}` : ` of ${money(ib)}`) : null))));
+    }
+  }
+  const orphan = bySec.get('');
+  if (orphan) rows.push(h('div', { class: 'sp-row' }, h('div', { class: 'sp-line' }, h('strong', {}, 'Other'), h('span', { class: 'sp-fig' }, money(orphan.spent)))));
+  const total = list.reduce((t, e) => t + amt(e), 0);
+  const isNow = key === today().slice(0, 7);
+  return h('section', { class: 'card', id: 'card-spend' },
+    h('div', { class: 'card-head spend-head' },
+      h('h2', {}, 'Spending'),
+      h('div', { class: 'month-nav' },
+        h('button', { class: 'icon', 'aria-label': 'Previous month', onclick: () => { S.month = shiftMonth(key, -1); render(); } }, '◀'),
+        h('span', { class: 'month' }, monthLabel(key)),
+        h('button', { class: 'icon', 'aria-label': 'Next month', onclick: () => { S.month = shiftMonth(key, 1); render(); } }, '▶'),
+        isNow ? null : h('button', { class: 'link', onclick: () => { S.month = today().slice(0, 7); render(); } }, 'This month')),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
+    h('div', { class: 'spend-body' },
+      h('div', { class: 'sp-row total' },
+        h('div', { class: 'sp-line' }, h('strong', {}, 'Total'),
+          h('span', { class: 'sp-fig' }, money(total), h('span', { class: 'muted' }, ` of ${money(totBudget)} budgeted`))),
+        bar(total, totBudget)),
+      list.length ? rows : h('p', { class: 'muted small' }, `Nothing logged for ${monthLabel(key)}. Tap + to record a bill or a shop.`),
+      list.length ? h('div', { class: 'entries' }, h('div', { class: 'label' }, `Entries (${list.length})`), list.map((e) => entryRow(e))) : null));
+}
+
+function loggedList(it) {
+  const list = S.data.entries.filter((e) => e.item === it.id).sort((a, b) => b.date.localeCompare(a.date));
+  return h('div', { class: 'history logged' },
+    h('div', { class: 'label' }, 'Logged spending'),
+    list.length ? h('div', { class: 'entries' }, list.slice(0, 12).map((e) => entryRow(e, { showItem: false }))) : h('p', { class: 'muted small' }, 'Nothing logged yet.'),
+    list.length > 12 ? h('p', { class: 'muted small' }, `and ${list.length - 12} earlier`) : null,
+    h('button', { class: 'link', onclick: () => openLog({ item: it.id }) }, '+ Log spending for this'));
+}
+
+/** Open the log dialog: openLog() for a new entry, openLog({ item }) prefilled, openLog({ id }) to edit. */
+function openLog(init = {}) {
+  const existing = init.id ? S.data.entries.find((e) => e.id === init.id) : null;
+  const recent = [];
+  for (const e of [...S.data.entries].reverse()) {
+    if (e.item && itemLoc(e.item) && !recent.includes(e.item)) recent.push(e.item);
+    if (recent.length >= 6) break;
+  }
+  const start = existing ? (itemLoc(existing.item) ? 'i:' + existing.item : existing.section ? 's:' + existing.section : '')
+    : init.item ? 'i:' + init.item : recent[0] ? 'i:' + recent[0] : '';
+
+  const sel = h('select', { id: 'log-item', 'aria-label': 'What for' },
+    h('option', { value: '' }, 'Choose…'),
+    recent.length ? h('optgroup', { label: 'Recent' }, recent.map((id) => { const { s, it } = itemLoc(id); return h('option', { value: 'i:' + id }, `${itemLabel(s, it)} (${s.name})`); })) : null,
+    S.data.sections.map((s) => h('optgroup', { label: s.name },
+      s.items.map((it) => h('option', { value: 'i:' + it.id }, itemLabel(s, it))),
+      h('option', { value: 's:' + s.id }, `Other (${s.name})`))));
+  sel.value = start;
+  const amount = h('input', { id: 'log-amount', type: 'text', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off', value: existing ? amt(existing).toFixed(2) : '' });
+  const date = h('input', { id: 'log-date', type: 'date', value: existing?.date || today() });
+  const note = h('input', { id: 'log-note', type: 'text', placeholder: 'e.g. Woolworths, Dec quarter', maxlength: '200', value: existing?.note || '' });
+  const info = h('p', { class: 'muted small', id: 'log-info' });
+  const upd = h('input', { type: 'checkbox', id: 'log-update' });
+  const updRow = h('label', { class: 'inline', hidden: true }, upd, h('span', {}, "Also make this the item's budgeted amount"));
+  const err = h('p', { class: 'error', role: 'alert' });
+  const showInfo = () => {
+    const v = sel.value;
+    const loc = v.startsWith('i:') ? itemLoc(v.slice(2)) : null;
+    updRow.hidden = !loc;
+    if (!loc) { info.textContent = ''; return; }
+    const prev = S.data.entries.filter((e) => e.item === loc.it.id && e.id !== existing?.id).sort((a, b) => b.date.localeCompare(a.date))[0];
+    info.textContent = (Number(loc.it.amount) > 0 ? `Budgeted ${money(Number(loc.it.amount))} ${FREQ[loc.it.freq].label.toLowerCase()}` : 'No budgeted amount yet')
+      + (prev ? ` · last logged ${money(amt(prev))} on ${fmtShort(prev.date)}` : '');
   };
-  const chip = (label, id, sub, expandId) => h('button', { class: 'jump', onclick: go(id, expandId) },
-    label, sub ? h('span', { class: 'muted' }, sub) : null);
-  const anyOpen = S.data.sections.some((s) => !isCollapsed(s.id));
-  return h('nav', { class: 'jumpbar', 'aria-label': 'Jump to' },
-    chip('Summary', 'card-top'), chip('Due', 'card-due'), chip('Offset', 'card-offset'), chip('Accounts', 'card-accounts'),
-    h('span', { class: 'sep', 'aria-hidden': 'true' }),
-    S.data.sections.map((s) => chip(s.name, `sec-${s.id}`, money(sectionYearly(s) / 12), s.id)),
-    S.data.tags.length ? chip('Tags', 'card-tags') : null,
-    h('span', { class: 'sep', 'aria-hidden': 'true' }),
-    h('button', {
-      class: 'jump', title: 'Fold or unfold every section',
-      onclick: () => { for (const s of S.data.sections) setCollapsed(s.id, anyOpen); render(); },
-    }, anyOpen ? 'Collapse all' : 'Expand all'));
+  sel.addEventListener('change', showInfo);
+  showInfo();
+
+  const save = (ev) => {
+    ev.preventDefault();
+    const v = sel.value;
+    if (!v) return (err.textContent = 'Choose what it was for.');
+    const n = parseAmount(amount.value);
+    if (!(n > 0)) return (err.textContent = 'Enter the amount.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) return (err.textContent = 'Choose a date.');
+    const loc = v.startsWith('i:') ? itemLoc(v.slice(2)) : null;
+    const fields = {
+      date: date.value, amount: n, note: note.value.trim(),
+      item: loc ? loc.it.id : '', section: loc ? loc.s.id : v.slice(2),
+    };
+    if (existing) Object.assign(existing, fields);
+    else S.data.entries.push({ id: uid(), ...fields, by: S.me.id });
+    if (loc && upd.checked) setAmount(loc.it, n);
+    S.month = fields.date.slice(0, 7);
+    changed();
+    $('logdlg').close();
+    render();
+  };
+
+  $('logdlg-title').textContent = existing ? 'Edit spending' : 'Log spending';
+  $('logdlg-body').replaceChildren(h('form', { class: 'stack log-form', onsubmit: save },
+    h('label', {}, 'What for', sel),
+    info,
+    h('label', {}, 'Amount', amount),
+    h('label', {}, 'Date', date),
+    h('label', {}, 'Note (optional)', note),
+    updRow,
+    err,
+    h('div', { class: 'inline log-actions' },
+      h('button', { type: 'submit', class: 'primary' }, existing ? 'Save' : 'Log it'),
+      existing ? h('button', {
+        type: 'button', class: 'danger',
+        onclick: () => {
+          if (!confirm('Delete this entry?')) return;
+          S.data.entries.splice(S.data.entries.indexOf(existing), 1);
+          changed(); $('logdlg').close(); render();
+        },
+      }, 'Delete') : null,
+      h('button', { type: 'button', onclick: () => $('logdlg').close() }, 'Cancel'))));
+  $('logdlg').showModal();
+  amount.focus();
 }
 
 const findItem = (id) => {
@@ -1081,6 +1247,7 @@ function renderSettings() {
       const data = importSheet(paste.value);
       if (!confirm(`Replace all current data with ${data.sections.length} imported sections? (You can undo this.)`)) return;
       data.settings = d.settings;
+      data.entries = d.entries; // keep logged spending (it shows under "Other" if its item is gone)
       applyWholeData(data);
       say('import-msg', 'Imported.', 'ok');
     } catch (ex) {

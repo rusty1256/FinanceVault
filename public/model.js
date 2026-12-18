@@ -28,6 +28,7 @@ export function blankData() {
       { id: uid(), name: 'Re-visit', color: TAG_COLORS[3] },
     ],
     income: [],
+    entries: [],
     sections: ['Everyday', 'Bills', 'Transport', 'Housing', 'Savings'].map((name) => ({
       id: uid(), name, account: '', transfer: { amount: 0, freq: 'weekly' }, items: [], groups: [],
     })),
@@ -43,6 +44,15 @@ export function migrateData(d) {
   d.tags ??= [];
   d.income ??= [];
   d.sections ??= [];
+  // Logged actual spending: { id, date: 'YYYY-MM-DD', section, item, amount, note, by }
+  d.entries = Array.isArray(d.entries) ? d.entries.filter((e) => e && typeof e.id === 'string') : [];
+  for (const e of d.entries) {
+    e.amount = Number(e.amount) || 0;
+    e.date = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : today();
+    e.section ??= '';
+    e.item ??= '';
+    e.note ??= '';
+  }
   for (const s of d.sections) {
     s.groups ??= [];
     for (const g of s.groups) delete g.collapsed; // folding is now remembered per device

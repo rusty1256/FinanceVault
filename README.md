@@ -5,6 +5,7 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 ## Features
 
 - **Sections, groups and items.** Each item has an amount and a frequency, and the app works out the week, month, quarter and year figures. Groups (e.g. *Family car* inside *Transport*) have their own subtotals and can be collapsed.
+- **Spending log.** Tap **+** (bottom right, handy on a phone) to record what a bill actually came to or what a shop cost. The Spending card compares each month with the budget, per section and item, and each item's details list its logged amounts.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
 - **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
