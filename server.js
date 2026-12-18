@@ -1,0 +1,419 @@
+'use strict';
+/*
+ * FinanceVault server: zero-knowledge storage for an encrypted budget.
+ *
+ * The server never sees a password, a name or any figure. The data is
+ * encrypted in the browser with a random data key (DEK). Each person has
+ * their own password; the browser derives from it (PBKDF2 -> HKDF) a key
+ * that wraps the DEK, plus an "auth key" sent as a bearer token. The server
+ * stores SHA-256(authKey), the wrapped DEK and the ciphertext.
+ */
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = parseInt(process.env.PORT || '8443', 10);
+const DATA_DIR = process.env.DATA_DIR || '/data';
+const TLS_MODE = (process.env.TLS || 'self-signed').toLowerCase(); // self-signed | custom | off
+const TLS_CERT = process.env.TLS_CERT || path.join(DATA_DIR, 'tls', 'cert.pem');
+const TLS_KEY = process.env.TLS_KEY || path.join(DATA_DIR, 'tls', 'key.pem');
+const TRUST_PROXY = (process.env.TRUST_PROXY || 'false').toLowerCase() === 'true';
+const KEEP_BACKUPS = Math.max(1, parseInt(process.env.KEEP_BACKUPS || '30', 10));
+const MIRROR_DIR = process.env.MIRROR_DIR || '';
+const MIRROR_DAYS = Math.max(1, parseInt(process.env.MIRROR_DAYS || '30', 10));
+
+const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_BODY = 8 * 1024 * 1024;
+const DEFAULT_ITERATIONS = 600000;
+
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/crypto.js': ['crypto.js', 'text/javascript; charset=utf-8'],
+  '/model.js': ['model.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+};
+const staticCache = {};
+for (const [, [file]] of Object.entries(STATIC)) {
+  staticCache[file] = fs.readFileSync(path.join(PUBLIC_DIR, file));
+}
+
+// ---------------------------------------------------------------- storage
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+if (MIRROR_DIR) fs.mkdirSync(MIRROR_DIR, { recursive: true });
+
+let vault = null;
+if (fs.existsSync(VAULT_FILE)) vault = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8'));
+const isLegacy = () => vault && vault.format === 1;
+
+function writeAtomic(file, text) {
+  const tmp = file + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeSync(fd, text);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+}
+
+function prune(dir, pattern, keep) {
+  const files = fs.readdirSync(dir).filter((f) => pattern.test(f)).sort();
+  for (const f of files.slice(0, Math.max(0, files.length - keep))) fs.unlinkSync(path.join(dir, f));
+}
+
+function persist(next) {
+  if (vault) {
+    // Keep the previous version as an encrypted backup (this is the in-app history).
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    writeAtomic(path.join(BACKUP_DIR, `vault-${stamp}-v${vault.version}.json`), JSON.stringify(vault));
+    prune(BACKUP_DIR, /^vault-.*\.json$/, KEEP_BACKUPS);
+  }
+  const text = JSON.stringify(next);
+  writeAtomic(VAULT_FILE, text);
+  vault = next;
+  if (MIRROR_DIR) {
+    try {
+      writeAtomic(path.join(MIRROR_DIR, 'vault.json'), text);
+      writeAtomic(path.join(MIRROR_DIR, `vault-${new Date().toISOString().slice(0, 10)}.json`), text);
+      prune(MIRROR_DIR, /^vault-\d{4}-\d{2}-\d{2}\.json$/, MIRROR_DAYS);
+    } catch (e) {
+      console.error('[mirror] write failed:', e.message);
+    }
+  }
+}
+
+// ------------------------------------------------------------ setup code
+let setupCode = null;
+function announceSetupCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(12);
+  let s = '';
+  for (let i = 0; i < 12; i++) s += alphabet[bytes[i] % alphabet.length];
+  setupCode = `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
+  console.log('');
+  console.log('==================================================');
+  console.log('  FinanceVault is not set up yet.');
+  console.log(`  One-time setup code:  ${setupCode}`);
+  console.log('==================================================');
+  console.log('');
+}
+if (!vault) announceSetupCode();
+
+// ---------------------------------------------------------- rate limiting
+const failures = new Map(); // ip -> { count, until, last }
+let globalFailures = [];
+let globalLockUntil = 0;
+
+function clientIp(req) {
+  if (TRUST_PROXY) {
+    const xff = req.headers['x-forwarded-for'];
+    if (xff) return String(xff).split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function lockRemaining(ip) {
+  const now = Date.now();
+  const f = failures.get(ip);
+  return Math.max(f ? f.until - now : 0, globalLockUntil - now, 0);
+}
+
+function recordFailure(ip) {
+  const now = Date.now();
+  const f = failures.get(ip) || { count: 0, until: 0, last: 0 };
+  f.count += 1;
+  f.last = now;
+  if (f.count >= 5) f.until = now + Math.min(60 * 60e3, 30e3 * 2 ** (f.count - 5));
+  failures.set(ip, f);
+  globalFailures = globalFailures.filter((t) => now - t < 15 * 60e3);
+  globalFailures.push(now);
+  if (globalFailures.length >= 50) globalLockUntil = now + 5 * 60e3;
+  console.warn(`[auth] failed attempt from ${ip} (${f.count})`);
+}
+
+setInterval(() => {
+  const cutoff = Date.now() - 24 * 3600e3;
+  for (const [ip, f] of failures) if (f.last < cutoff && f.until < Date.now()) failures.delete(ip);
+}, 3600e3).unref();
+
+// ------------------------------------------------------------- validation
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+function b64(v, minBytes, maxBytes) {
+  if (typeof v !== 'string' || !B64.test(v)) return null;
+  const buf = Buffer.from(v, 'base64');
+  if (buf.length < minBytes || buf.length > maxBytes) return null;
+  return buf;
+}
+const validIterations = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+const hashAuth = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const sealed = (o, max) => o && typeof o === 'object' && b64(o.iv, 12, 12) && b64(o.ct, 16, max) ? { iv: o.iv, ct: o.ct } : null;
+const isUserKey = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+
+/** Validates a new/updated credential record from the client. */
+function parseUser(body) {
+  if (!body || !isUserKey(body.userKey) || !b64(body.salt, 16, 64) || !validIterations(body.iterations)) return null;
+  const auth = b64(body.auth, 32, 32);
+  const wrap = sealed(body.wrap, 128);
+  const name = sealed(body.name, 1024);
+  if (!auth || !wrap || !name) return null;
+  return { userKey: body.userKey, salt: body.salt, iterations: body.iterations, authHash: hashAuth(auth), wrap, name };
+}
+
+/** Returns the user record (or {legacy:true}) for a valid bearer token, else null. */
+function authenticate(req) {
+  if (!vault) return null;
+  const m = /^Bearer ([A-Za-z0-9+/=]+)$/.exec(req.headers.authorization || '');
+  const key = m && b64(m[1], 32, 32);
+  if (!key) return null;
+  const got = Buffer.from(hashAuth(key), 'hex');
+  const eq = (hex) => crypto.timingSafeEqual(got, Buffer.from(hex, 'hex'));
+  if (isLegacy()) return eq(vault.authHash) ? { legacy: true } : null;
+  let found = null;
+  for (const u of vault.users) if (eq(u.authHash)) found = u; // no early exit: constant work
+  return found;
+}
+
+// ------------------------------------------------------------------- http
+function securityHeaders(res) {
+  res.setHeader('Content-Security-Policy',
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+    "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Cache-Control', 'no-store');
+  if (TLS_MODE !== 'off') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+}
+
+function send(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    if (!/^application\/json/i.test(req.headers['content-type'] || '')) {
+      return reject(Object.assign(new Error('Content-Type must be application/json'), { status: 415 }));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(Object.assign(new Error('Invalid JSON'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const now = () => new Date().toISOString();
+const newId = () => crypto.randomBytes(8).toString('hex');
+const publicUsers = () => vault.users.map((u) => ({ id: u.id, name: u.name, createdAt: u.createdAt }));
+const HISTORY_FILE = /^vault-[0-9TZ-]+-v\d+\.json$/;
+
+async function api(req, res, url) {
+  const route = url.pathname;
+  const ip = clientIp(req);
+  const method = req.method;
+
+  // ---- public ----
+  if (route === '/api/meta' && method === 'GET') {
+    if (!vault) return send(res, 200, { initialized: false });
+    if (isLegacy()) return send(res, 200, { initialized: true, legacy: true, salt: vault.salt, iterations: vault.iterations });
+    const u = url.searchParams.get('u') || '';
+    if (!isUserKey(u)) return send(res, 400, { error: 'Bad request' });
+    const user = vault.users.find((x) => x.userKey === u);
+    if (user) return send(res, 200, { initialized: true, salt: user.salt, iterations: user.iterations });
+    // Unknown name: answer with a stable fake salt so names can't be probed.
+    const fake = crypto.createHmac('sha256', Buffer.from(vault.pepper, 'hex')).update(u).digest().subarray(0, 16);
+    return send(res, 200, { initialized: true, salt: fake.toString('base64'), iterations: DEFAULT_ITERATIONS });
+  }
+
+  if (route === '/api/setup' && method === 'POST') {
+    if (vault) return send(res, 409, { error: 'Already set up' });
+    const wait = lockRemaining(ip);
+    if (wait) return send(res, 429, { error: 'Too many attempts', retryAfter: Math.ceil(wait / 1000) });
+    const body = await readJson(req);
+    const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const want = setupCode.replace(/-/g, '');
+    if (code.length !== want.length || !crypto.timingSafeEqual(Buffer.from(code), Buffer.from(want))) {
+      recordFailure(ip);
+      return send(res, 403, { error: 'Wrong setup code' });
+    }
+    const user = parseUser(body.user);
+    const data = sealed(body, MAX_BODY);
+    if (!user || !data) return send(res, 400, { error: 'Invalid setup payload' });
+    persist({
+      format: 2, pepper: crypto.randomBytes(32).toString('hex'), version: 1, ...data, updatedAt: now(),
+      users: [{ id: newId(), ...user, createdAt: now() }],
+    });
+    setupCode = null;
+    console.log('[setup] vault created');
+    return send(res, 200, { version: 1 });
+  }
+
+  // ---- authenticated ----
+  if (!vault) return send(res, 409, { error: 'Not set up' });
+  const wait = lockRemaining(ip);
+  if (wait) return send(res, 429, { error: 'Too many attempts', retryAfter: Math.ceil(wait / 1000) });
+  const me = authenticate(req);
+  if (!me) {
+    recordFailure(ip);
+    return send(res, 401, { error: 'Wrong name or password' });
+  }
+  failures.delete(ip);
+
+  if (me.legacy) {
+    if (route === '/api/vault' && method === 'GET') {
+      return send(res, 200, { legacy: true, version: vault.version, iv: vault.iv, ct: vault.ct });
+    }
+    if (route === '/api/migrate' && method === 'POST') {
+      const body = await readJson(req);
+      const user = parseUser(body.user);
+      const data = sealed(body, MAX_BODY);
+      if (!user || !data) return send(res, 400, { error: 'Invalid payload' });
+      persist({
+        format: 2, pepper: crypto.randomBytes(32).toString('hex'), version: vault.version + 1, ...data, updatedAt: now(),
+        users: [{ id: newId(), ...user, createdAt: now() }],
+      });
+      console.log('[setup] vault upgraded to per-person passwords');
+      return send(res, 200, { version: vault.version });
+    }
+    return send(res, 409, { error: 'Vault needs upgrading' });
+  }
+
+  if (route === '/api/version' && method === 'GET') {
+    return send(res, 200, { version: vault.version, updatedAt: vault.updatedAt });
+  }
+
+  if (route === '/api/vault' && method === 'GET') {
+    return send(res, 200, {
+      version: vault.version, iv: vault.iv, ct: vault.ct, updatedAt: vault.updatedAt,
+      me: { id: me.id, salt: me.salt, iterations: me.iterations, wrap: me.wrap },
+      users: publicUsers(),
+    });
+  }
+
+  if (route === '/api/vault' && method === 'PUT') {
+    const body = await readJson(req);
+    const data = sealed(body, MAX_BODY);
+    if (!data) return send(res, 400, { error: 'Invalid payload' });
+    if (body.version !== vault.version) return send(res, 409, { error: 'Changed elsewhere', version: vault.version });
+    const version = vault.version + 1;
+    persist({ ...vault, version, ...data, updatedAt: now() });
+    return send(res, 200, { version });
+  }
+
+  if (route === '/api/users' && method === 'POST') {
+    const user = parseUser(await readJson(req));
+    if (!user) return send(res, 400, { error: 'Invalid payload' });
+    if (vault.users.some((u) => u.userKey === user.userKey)) return send(res, 409, { error: 'That name is already used' });
+    if (vault.users.length >= 10) return send(res, 400, { error: 'Too many people' });
+    persist({ ...vault, users: [...vault.users, { id: newId(), ...user, createdAt: now() }] });
+    console.log('[auth] person added');
+    return send(res, 200, { users: publicUsers() });
+  }
+
+  if (route === '/api/users/me' && method === 'PUT') {
+    const user = parseUser(await readJson(req));
+    if (!user) return send(res, 400, { error: 'Invalid payload' });
+    if (vault.users.some((u) => u.id !== me.id && u.userKey === user.userKey)) return send(res, 409, { error: 'That name is already used' });
+    persist({ ...vault, users: vault.users.map((u) => (u.id === me.id ? { ...u, ...user } : u)) });
+    console.log('[auth] password changed');
+    return send(res, 200, { users: publicUsers() });
+  }
+
+  const del = /^\/api\/users\/([0-9a-f]{16})$/.exec(route);
+  if (del && method === 'DELETE') {
+    if (del[1] === me.id) return send(res, 400, { error: 'You cannot remove yourself' });
+    if (!vault.users.some((u) => u.id === del[1])) return send(res, 404, { error: 'Not found' });
+    persist({ ...vault, users: vault.users.filter((u) => u.id !== del[1]) });
+    console.log('[auth] person removed');
+    return send(res, 200, { users: publicUsers() });
+  }
+
+  if (route === '/api/history' && method === 'GET') {
+    const list = [];
+    for (const f of fs.readdirSync(BACKUP_DIR).filter((x) => HISTORY_FILE.test(x)).sort().reverse()) {
+      try {
+        const v = JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, f), 'utf8'));
+        if (v.format === 2) list.push({ file: f, version: v.version, updatedAt: v.updatedAt });
+      } catch { /* skip unreadable */ }
+    }
+    // Several backups can share a data version (e.g. a password change); keep the newest of each.
+    const seen = new Set();
+    return send(res, 200, { history: list.filter((x) => !seen.has(x.version) && seen.add(x.version)) });
+  }
+
+  const hist = /^\/api\/history\/(vault-[0-9TZ-]+-v\d+\.json)$/.exec(route);
+  if (hist && method === 'GET') {
+    const file = path.join(BACKUP_DIR, hist[1]);
+    if (!fs.existsSync(file)) return send(res, 404, { error: 'Not found' });
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (v.format !== 2) return send(res, 410, { error: 'Old format' });
+    return send(res, 200, { version: v.version, iv: v.iv, ct: v.ct, updatedAt: v.updatedAt });
+  }
+
+  return send(res, 404, { error: 'Not found' });
+}
+
+function handler(req, res) {
+  securityHeaders(res);
+  const url = new URL(req.url, 'http://local');
+
+  if (url.pathname === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end('ok');
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    return api(req, res, url).catch((e) => {
+      if (!e.status) console.error(e);
+      if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Server error' });
+    });
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+  const entry = STATIC[url.pathname];
+  if (!entry) return send(res, 404, { error: 'Not found' });
+  res.writeHead(200, { 'Content-Type': entry[1] });
+  res.end(req.method === 'HEAD' ? undefined : staticCache[entry[0]]);
+}
+
+let server;
+if (TLS_MODE === 'off') {
+  server = http.createServer(handler);
+  console.warn('[tls] TLS is OFF. Only do this behind an HTTPS reverse proxy (or for localhost testing).');
+} else {
+  server = https.createServer({ cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY), minVersion: 'TLSv1.2' }, handler);
+}
+server.headersTimeout = 20e3;
+server.requestTimeout = 60e3;
+server.listen(PORT, () => {
+  console.log(`[http] FinanceVault listening on ${TLS_MODE === 'off' ? 'http' : 'https'}://0.0.0.0:${PORT}`);
+  if (MIRROR_DIR) console.log(`[mirror] copying encrypted vault to ${MIRROR_DIR}`);
+});
+
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => server.close(() => process.exit(0)));

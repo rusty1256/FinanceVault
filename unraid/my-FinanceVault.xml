@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>FinanceVault</Name>
+  <Repository>financevault:latest</Repository>
+  <!-- If you publish via GitHub Actions, change to ghcr.io/YOUR-GITHUB-NAME/financevault:latest -->
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Overview>Zero-knowledge encrypted household budget. Data is encrypted in the browser with your password; the server only stores ciphertext.</Overview>
+  <Category>Productivity:</Category>
+  <WebUI>https://[IP]:[PORT:8443]/</WebUI>
+  <ExtraParams>--user 99:100 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true</ExtraParams>
+  <Config Name="WebUI port" Target="8443" Default="8443" Mode="tcp" Description="HTTPS port" Type="Port" Display="always" Required="true" Mask="false">8443</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/financevault" Mode="rw" Description="Encrypted vault, encrypted backups and TLS cert" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/financevault</Config>
+  <Config Name="TLS" Target="TLS" Default="self-signed" Description="self-signed | custom | off (off only behind an HTTPS reverse proxy)" Type="Variable" Display="always" Required="true" Mask="false">self-signed</Config>
+  <Config Name="TLS_SAN" Target="TLS_SAN" Default="" Description="Names in the self-signed cert, e.g. IP:192.168.1.10,DNS:tower.local" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="TRUST_PROXY" Target="TRUST_PROXY" Default="false" Description="true when behind a reverse proxy (rate limiting uses X-Forwarded-For)" Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="KEEP_BACKUPS" Target="KEEP_BACKUPS" Default="30" Description="How many previous encrypted versions to keep" Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="Off-server backup copy" Target="/mirror" Default="" Mode="rw" Description="Optional: a folder that is synced off this server (cloud sync / another machine). An encrypted copy is written here on every save. Leave blank to skip; also set MIRROR_DIR=/mirror." Type="Path" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="MIRROR_DIR" Target="MIRROR_DIR" Default="" Description="Set to /mirror to enable the off-server copy above" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="MIRROR_DAYS" Target="MIRROR_DAYS" Default="30" Description="Daily copies to keep in the mirror folder" Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+</Container>

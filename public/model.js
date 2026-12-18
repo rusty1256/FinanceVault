@@ -1,0 +1,313 @@
+// Data model, period maths and spreadsheet-paste import.
+
+export const FREQ = {
+  daily: { label: 'Daily', short: 'day', per: 365 },
+  weekly: { label: 'Weekly', short: 'wk', per: 52 },
+  fortnightly: { label: 'Fortnightly', short: 'fn', per: 26 },
+  monthly: { label: 'Monthly', short: 'mo', per: 12 },
+  quarterly: { label: 'Quarterly', short: 'qtr', per: 4 },
+  halfyearly: { label: 'Half-yearly', short: '6mo', per: 2 },
+  yearly: { label: 'Yearly', short: 'yr', per: 1 },
+};
+
+export const TAG_COLORS = ['#4f8cff', '#2bb673', '#f5a524', '#e5484d', '#a855f7', '#14b8a6', '#ec4899', '#84cc16', '#f97316', '#64748b'];
+
+export const uid = () => crypto.randomUUID().slice(0, 8);
+
+export const toYearly = (amount, freq) => (Number(amount) || 0) * (FREQ[freq]?.per || 0);
+/** [week, month, quarter, year] */
+export const periods = (yearly) => [yearly / 52, yearly / 12, yearly / 4, yearly];
+
+export function blankData() {
+  return {
+    schema: 1,
+    settings: { idleMinutes: 10 },
+    tags: [
+      { id: uid(), name: 'Core expenditure', color: TAG_COLORS[1] },
+      { id: uid(), name: 'Want', color: TAG_COLORS[2] },
+      { id: uid(), name: 'Re-visit', color: TAG_COLORS[3] },
+    ],
+    income: [],
+    sections: ['Everyday', 'Bills', 'Transport', 'Housing', 'Savings'].map((name) => ({
+      id: uid(), name, account: '', transfer: { amount: 0, freq: 'weekly' }, items: [], groups: [],
+    })),
+  };
+}
+
+export const newItem = (group = '') =>
+  ({ id: uid(), name: '', provider: '', nextDue: '', amount: 0, freq: 'monthly', tags: [], group, notes: '', history: [] });
+
+/** Bring data saved by older versions up to the current shape. */
+export function migrateData(d) {
+  d.settings ??= { idleMinutes: 10 };
+  d.tags ??= [];
+  d.income ??= [];
+  d.sections ??= [];
+  for (const s of d.sections) {
+    s.groups ??= [];
+    for (const g of s.groups) delete g.collapsed; // folding is now remembered per device
+    s.transfer ??= { amount: 0, freq: 'weekly' };
+    s.items ??= [];
+    for (const it of s.items) {
+      it.notes ??= '';
+      it.history ??= [];
+      it.group ??= '';
+      it.nextDue ??= '';
+      if (!Array.isArray(it.tags)) it.tags = it.tag ? [it.tag] : [];
+      delete it.tag;
+      if (it.due) {
+        it.notes = (it.notes ? it.notes + '\n' : '') + `Due (from spreadsheet): ${it.due}`;
+      }
+      delete it.due;
+    }
+  }
+  return d;
+}
+
+// ------------------------------------------------------------ due dates
+
+const pad = (n) => String(n).padStart(2, '0');
+export const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const today = () => isoDate(new Date());
+
+function addPeriod(d, freq, anchorDay) {
+  const months = { monthly: 1, quarterly: 3, halfyearly: 6, yearly: 12 }[freq];
+  if (!months) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + ({ daily: 1, fortnightly: 14 }[freq] || 7));
+  const y = d.getFullYear();
+  const m = d.getMonth() + months;
+  const last = new Date(y, m + 1, 0).getDate(); // clamp e.g. 31 Jan -> 28 Feb
+  return new Date(y, m, Math.min(anchorDay, last));
+}
+
+/** The next occurrence of a recurring due date that is today or later. */
+export function nextOccurrence(iso, freq) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return null;
+  const [y, m, dd] = iso.split('-').map(Number);
+  let d = new Date(y, m - 1, dd);
+  const t = new Date();
+  t.setHours(0, 0, 0, 0);
+  for (let i = 0; d < t && i < 2000; i++) d = addPeriod(d, freq, dd);
+  return d;
+}
+
+export const daysUntil = (d) => {
+  const t = new Date();
+  t.setHours(0, 0, 0, 0);
+  return Math.round((d - t) / 86400000);
+};
+
+// ------------------------------------------------------------- merging
+
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const isIdList = (a) => Array.isArray(a) && a.every((x) => isObj(x) && typeof x.id === 'string');
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Three-way merge of my unsaved edits with a newer version saved elsewhere.
+ * Lists of {id} objects are merged per id; for single values, whoever changed
+ * it from the common base wins (mine if both did).
+ */
+export function merge3(base, mine, theirs) {
+  if (isIdList(mine) && isIdList(theirs)) {
+    const b = new Map((isIdList(base) ? base : []).map((x) => [x.id, x]));
+    const m = new Map(mine.map((x) => [x.id, x]));
+    const t = new Set(theirs.map((x) => x.id));
+    const out = [];
+    for (const x of theirs) {
+      if (b.has(x.id) && !m.has(x.id)) continue; // I deleted it
+      out.push(m.has(x.id) ? merge3(b.get(x.id), m.get(x.id), x) : x);
+    }
+    mine.forEach((x, i) => {
+      if (b.has(x.id) || t.has(x.id)) return; // not new on my side, or they deleted it
+      let pos = 0;
+      for (let j = i - 1; j >= 0; j--) {
+        const k = out.findIndex((o) => o.id === mine[j].id);
+        if (k >= 0) { pos = k + 1; break; }
+      }
+      out.splice(pos, 0, x);
+    });
+    return out;
+  }
+  if (isObj(mine) && isObj(theirs)) {
+    const out = {};
+    for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
+      const bv = isObj(base) ? base[k] : undefined;
+      if (!(k in mine)) { if (bv === undefined) out[k] = theirs[k]; continue; }
+      if (!(k in theirs)) { if (bv === undefined || !same(bv, mine[k])) out[k] = mine[k]; continue; }
+      out[k] = merge3(bv, mine[k], theirs[k]);
+    }
+    return out;
+  }
+  return same(mine, base) ? theirs : mine;
+}
+
+/**
+ * Make `target` equal to `source` while keeping object identity for things
+ * that still exist (matched by id), so open editors stay attached to them.
+ */
+export function reconcile(target, source) {
+  if (isIdList(target) && isIdList(source)) {
+    const byId = new Map(target.map((x) => [x.id, x]));
+    const next = source.map((s) => (byId.has(s.id) ? reconcile(byId.get(s.id), s) : s));
+    target.splice(0, target.length, ...next);
+    return target;
+  }
+  if (isObj(target) && isObj(source)) {
+    for (const k of Object.keys(target)) if (!(k in source)) delete target[k];
+    for (const [k, v] of Object.entries(source)) {
+      target[k] = (isObj(v) && isObj(target[k])) || (isIdList(v) && isIdList(target[k])) ? reconcile(target[k], v) : v;
+    }
+    return target;
+  }
+  return source;
+}
+
+// ----------------------------------------------------------------- import
+
+function money(s) {
+  const t = (s || '').trim();
+  if (!t) return null;
+  const compact = t.replace(/\s/g, '');
+  if (/^\$?-$/.test(compact)) return 0;
+  const neg = /^\(.*\)$/.test(compact) || /^-|^\$-\d|^-\$/.test(compact);
+  const n = parseFloat(compact.replace(/[^0-9.]/g, ''));
+  if (Number.isNaN(n)) return null;
+  return neg ? -n : n;
+}
+
+const PERIOD_KEYS = ['weekly', 'monthly', 'quarterly', 'yearly'];
+const round2 = (n) => Math.round(n * 100) / 100;
+const decimals = (n) => {
+  const s = String(round2(Math.abs(n)));
+  return s.includes('.') ? s.split('.')[1].length : 0;
+};
+
+/**
+ * Work out what was typed in from the Week/Monthly/Quarterly/Yearly columns.
+ * In the spreadsheet, the input column is blank until a value is typed, and
+ * the other three are formulas. So: a single blank column is the input
+ * frequency; otherwise pick the "cleanest" value (totals are equal anyway).
+ */
+function pickAmount(vals) {
+  const present = PERIOD_KEYS.filter((k) => vals[k] !== null);
+  if (!present.length) return null;
+  const yearly =
+    vals.yearly ?? (vals.quarterly !== null ? vals.quarterly * 4 : vals.monthly !== null ? vals.monthly * 12 : vals.weekly * 52);
+  const blanks = PERIOD_KEYS.filter((k) => vals[k] === null);
+  if (blanks.length === 1) return { freq: blanks[0], amount: round2(yearly / FREQ[blanks[0]].per) };
+  if (!yearly) return { freq: 'monthly', amount: 0 };
+  let best = null;
+  for (const k of PERIOD_KEYS) {
+    if (vals[k] === null || !vals[k]) continue;
+    const d = decimals(vals[k]);
+    if (!best || d < best.d) best = { k, d };
+  }
+  return { freq: best.k, amount: round2(vals[best.k]) };
+}
+
+function splitName(raw) {
+  const m = /^(.*?)\s*\(([^)]*)\)\s*$/.exec(raw.trim());
+  return m ? { name: m[1].trim(), account: m[2].trim() } : { name: raw.trim(), account: '' };
+}
+
+const clean = (s) => (s || '').replace(/~+/g, '').replace(/\s+/g, ' ').trim();
+
+export function importSheet(text) {
+  const rows = text.replace(/\r/g, '').split('\n').map((l) => l.split('\t'));
+  const data = blankData();
+  data.tags = [];
+  data.sections = [];
+  const offsetRows = [];
+  const tagNames = [];
+  let mode = 'pre';
+  let cols = null;
+  let section = null;
+
+  const header = (cells) => {
+    const lc = cells.map((c) => c.trim().toLowerCase());
+    const idx = (pred) => lc.findIndex(pred);
+    return {
+      weekly: idx((c) => c === 'week' || c === 'weekly'),
+      monthly: idx((c) => c === 'monthly' || c === 'month'),
+      quarterly: idx((c) => c === 'quarterly' || c === 'quarter'),
+      yearly: idx((c) => c === 'yearly' || c === 'year'),
+      provider: idx((c) => c.startsWith('provider')),
+      due: idx((c) => c.includes('due')),
+      actual: idx((c) => c.includes('actual')),
+    };
+  };
+  const vals = (cells) => Object.fromEntries(PERIOD_KEYS.map((k) => [k, cols[k] >= 0 ? money(cells[cols[k]]) : null]));
+
+  for (const cells of rows) {
+    const first = (cells[0] || '').trim();
+    const empty = cells.every((c) => !c.trim());
+    const isHeader = cells.some((c) => /^week(ly)?$/i.test(c.trim()));
+
+    if (isHeader) {
+      cols = header(cells);
+      if (/^offset$/i.test(first)) {
+        mode = 'offset';
+      } else {
+        mode = 'section';
+        const { name, account } = splitName(first || 'Section');
+        section = { id: uid(), name, account, transfer: { amount: 0, freq: 'weekly' }, items: [] };
+        data.sections.push(section);
+      }
+      continue;
+    }
+    if (empty) {
+      if (mode !== 'pre') mode = 'none';
+      continue;
+    }
+    if (mode === 'pre') {
+      for (const c of cells) if (c.trim() && !tagNames.includes(c.trim())) tagNames.push(c.trim());
+      continue;
+    }
+    if (/^(s-?total|totals?|net earn)$/i.test(first)) continue;
+    if (mode === 'offset') {
+      offsetRows.push({ name: first, cells, cols });
+      continue;
+    }
+    if (mode === 'section' && first) {
+      const v = pickAmount(vals(cells)) || { freq: 'monthly', amount: 0 };
+      const due = cols.due >= 0 ? clean(cells[cols.due]) : '';
+      section.items.push({
+        id: uid(),
+        name: clean(first),
+        provider: cols.provider >= 0 ? clean(cells[cols.provider]) : '',
+        nextDue: '',
+        amount: v.amount,
+        freq: v.freq,
+        tags: [],
+        group: '',
+        notes: due ? `Due (from spreadsheet): ${due}` : '',
+        history: [],
+      });
+    }
+  }
+
+  data.tags = tagNames.map((name, i) => ({ id: uid(), name, color: TAG_COLORS[i % TAG_COLORS.length] }));
+
+  // The Offset block: rows named like a section are transfers, the rest is income.
+  for (const r of offsetRows) {
+    cols = r.cols;
+    const sec = data.sections.find((s) => s.name.toLowerCase() === splitName(r.name).name.toLowerCase());
+    if (sec) {
+      const a = cols.actual >= 0 ? money(r.cells[cols.actual]) : null;
+      sec.transfer = { amount: a || 0, freq: 'weekly' };
+    } else {
+      const v = pickAmount(vals(r.cells));
+      let amount = v ? v.amount : 0;
+      let freq = v ? v.freq : 'weekly';
+      if (!amount) {
+        const used = new Set(PERIOD_KEYS.map((k) => cols[k]));
+        const extra = r.cells.findIndex((c, i) => i > 0 && !used.has(i) && money(c));
+        if (extra > 0) { amount = money(r.cells[extra]); freq = 'weekly'; }
+      }
+      data.income.push({ id: uid(), name: clean(r.name), amount, freq });
+    }
+  }
+
+  if (!data.sections.length) throw new Error('No sections found. Paste the cells including the header rows (with "Week", "Monthly"...).');
+  return migrateData(data);
+}

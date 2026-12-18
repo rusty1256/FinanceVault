@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>FinanceVault</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#1a1e24">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="apple-touch-icon" href="/favicon.svg">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="gate" class="gate">
+    <div class="gate-card">
+      <div class="brand"><span class="lock-icon" aria-hidden="true"></span> FinanceVault</div>
+
+      <section id="screen-loading"><p class="muted">Loading…</p></section>
+
+      <section id="screen-insecure" hidden>
+        <h1>HTTPS required</h1>
+        <p>This page isn't on a secure connection, so the browser won't allow the encryption it needs.
+          Open it over <strong>https://</strong> (the container serves HTTPS by default) or through an HTTPS reverse proxy.</p>
+      </section>
+
+      <form id="screen-unlock" hidden autocomplete="on">
+        <h1>Unlock</h1>
+        <label>Name
+          <input id="unlock-name" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
+        </label>
+        <label>Password
+          <input id="unlock-pw" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="primary">Unlock</button>
+        <p class="muted small" id="unlock-note" hidden>This vault uses the old single password. Sign in with your name and that password and it will be upgraded to per-person passwords.</p>
+        <p class="error" id="unlock-err" role="alert"></p>
+      </form>
+
+      <form id="screen-setup" hidden autocomplete="off">
+        <h1>Set up your vault</h1>
+        <p class="muted small">Your data is encrypted in this browser with a key made from your password.
+          The server never sees the password or your figures. <strong>There is no recovery: if you forget the password, the data is gone.</strong></p>
+        <label>Setup code <span class="muted small">(printed in the container log)</span>
+          <input id="setup-code" type="text" required autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+        </label>
+        <label>Your name <span class="muted small">(used to sign in; each person gets their own password)</span>
+          <input id="setup-name" type="text" autocomplete="username" required maxlength="40">
+        </label>
+        <label>Password <span class="muted small">(at least 12 characters; a passphrase is best)</span>
+          <input id="setup-pw" type="password" autocomplete="new-password" required minlength="12">
+        </label>
+        <div class="meter"><div id="setup-meter"></div></div>
+        <label>Confirm password
+          <input id="setup-pw2" type="password" autocomplete="new-password" required minlength="12">
+        </label>
+        <details>
+          <summary>Import from your spreadsheet (optional)</summary>
+          <p class="muted small">Select the cells in Excel or Google Sheets, copy, and paste them here. Sections, items, providers, due dates and amounts are imported.</p>
+          <textarea id="setup-paste" rows="6" spellcheck="false" placeholder="Paste spreadsheet cells here"></textarea>
+        </details>
+        <button type="submit" class="primary">Create encrypted vault</button>
+        <p class="error" id="setup-err" role="alert"></p>
+      </form>
+    </div>
+  </main>
+
+  <div id="app" hidden></div>
+
+  <dialog id="settings">
+    <form method="dialog" class="dialog-head">
+      <h2>Settings</h2>
+      <button class="icon" aria-label="Close">✕</button>
+    </form>
+    <div id="settings-body"></div>
+  </dialog>
+</body>
+</html>

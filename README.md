@@ -1,0 +1,99 @@
+# FinanceVault
+
+A self-hosted, password-locked household budget that replaces a budgeting spreadsheet, packaged as a Docker container for Unraid.
+
+## Features
+
+- **Sections, groups and items.** Each item has an amount and a frequency, and the app works out the week, month, quarter and year figures. Groups (e.g. *Family car* inside *Transport*) have their own subtotals and can be collapsed.
+- **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
+- **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
+- **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
+- **Price history.** When an amount changes, the old price is recorded and the change is shown as ▲/▼ %.
+- **Notes on each item** for policy numbers, references and the like. Click ☰ on the row.
+- **Tags** with colours and a total for each tag.
+- **Undo / redo.** Ctrl+Z / Ctrl+Y, or the ↶ ↷ buttons.
+- **History.** Go back to any of the last 30 saved versions (Settings → History).
+- **Several people, each with their own password.** Edits made at the same time on different devices are merged automatically.
+- **Phone layout.** Can be added to the home screen.
+
+## How the security works
+
+- **Zero-knowledge.** The budget is encrypted in the browser with a random 256-bit data key (AES-256-GCM). Each person's password is turned, in the browser, into a key that locks a copy of that data key (PBKDF2-SHA256 600,000 iterations, then HKDF), plus a separate auth key.
+  The server stores only ciphertext, the locked data keys and hashes of the auth keys. It never sees a password, a name or a figure: names are stored encrypted, and logins are looked up by a hash of the name.
+- **Someone with the box still can't read it.** Full access to the Unraid server, the appdata share, the mirror folder or a backup file does not reveal the data without a password.
+- **Wrong passwords are rate-limited.** After 5 failures an IP is locked out for 30 s, doubling each time up to 1 hour, plus a global limit. Unknown names get a believable response, so nobody can probe which names exist.
+- **Setup is protected.** Until the first person is set up, a one-time setup code is printed in the container log.
+- **Auto-lock.** After 10 minutes of inactivity (configurable), the page locks and wipes keys and data from memory.
+- **HTTPS by default.** The server sends a strict Content-Security-Policy and no-store caching. The container runs as non-root on a read-only filesystem with no capabilities. There are no third-party packages.
+
+**There is no password recovery.** If everyone forgets their password, the data cannot be decrypted. Use a password manager, and add a second person.
+
+Removing a person stops them signing in. Anyone who still has an old backup file can open it with the password that was valid when it was made.
+
+## Install on Unraid
+
+### Option A: build on the server
+1. Copy this folder to `/mnt/user/appdata/financevault-src`.
+2. In the Unraid terminal, build the image:
+   ```sh
+   docker build -t financevault:latest /mnt/user/appdata/financevault-src
+   ```
+3. Copy the template:
+   ```sh
+   cp /mnt/user/appdata/financevault-src/unraid/my-FinanceVault.xml /boot/config/plugins/dockerMan/templates-user/
+   ```
+4. In **Docker → Add Container**, pick **FinanceVault**, set `TLS_SAN` (e.g. `IP:192.168.1.10`) and click **Apply**.
+5. Copy the **setup code** from the container log, open `https://<unraid-ip>:8443`, and create your login. Paste your spreadsheet cells into the Import box if you like.
+6. Settings → People → add your partner with a starting password, and ask them to change it under *Your sign-in*.
+
+To update: rebuild (step 2), then click **Apply** on the container again.
+
+### Option B: let GitHub build it (one-click updates)
+1. Push this repo to GitHub. The workflow in `.github/workflows/docker.yml` builds `ghcr.io/<your-github-name>/financevault:latest` on every push to `main`.
+2. On GitHub → your profile → Packages → financevault → Package settings, set visibility to **Public**. The image contains no personal data. Alternatively, keep it private and run `docker login ghcr.io` on Unraid.
+3. In the template, set *Repository* to `ghcr.io/<your-github-name>/financevault:latest`. From then on, Unraid's normal **Check for updates / Update** works.
+
+## Use a real certificate (recommended)
+
+The self-signed certificate works, but browsers warn about it and password managers autofill it less reliably. Either of these is better:
+
+- **Tailscale** (also gives safe access from your phone anywhere). Install the Tailscale plugin on Unraid, enable HTTPS certificates in the Tailscale admin console, then run:
+  ```sh
+  tailscale serve --bg --https=443 https+insecure://localhost:8443
+  ```
+  Open `https://<unraid-machine-name>.<tailnet>.ts.net` from any device on your tailnet.
+- **Reverse proxy** (SWAG / Nginx Proxy Manager) with a real certificate on a local domain. Set `TLS=off` and `TRUST_PROXY=true`, and don't publish the container's port. If you do this, the proxy is the only HTTPS layer, so keep it on your LAN or VPN.
+
+Never port-forward this to the internet.
+
+## Backups
+
+- `/data/vault.json` is the live vault. `/data/backups/` holds the last 30 versions (this is the in-app History). Everything is encrypted.
+- **Get a copy off the server.** Map a folder that is synced elsewhere (a cloud-sync share, another machine, or a USB drive) to `/mirror` and set `MIRROR_DIR=/mirror`. Every save writes `vault.json` plus one dated copy per day (the last 30 days are kept). The files are encrypted, so any cloud storage is fine. The Appdata Backup plugin covering `appdata/financevault` works too.
+- **Settings → Download encrypted backup** saves a portable copy. **Settings → Restore** accepts that file, a file from `/data/backups`, or one from the mirror folder.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TLS` | `self-signed` | `self-signed`, `custom` (use `TLS_CERT`/`TLS_KEY`), or `off` (only behind an HTTPS reverse proxy) |
+| `TLS_SAN` | — | Extra names for the self-signed cert, e.g. `IP:192.168.1.10,DNS:tower.local` |
+| `TLS_CERT` / `TLS_KEY` | `/data/tls/*.pem` | Paths for `custom` |
+| `TRUST_PROXY` | `false` | `true` behind a reverse proxy, so rate limiting sees real client IPs |
+| `KEEP_BACKUPS` | `30` | Versions kept in `/data/backups` |
+| `MIRROR_DIR` | — | Folder that receives an encrypted copy on every save |
+| `MIRROR_DAYS` | `30` | Daily copies kept in `MIRROR_DIR` |
+| `PORT` | `8443` | Listen port |
+
+The browser only allows the encryption API on HTTPS (or `localhost`). Plain `http://192.168.x.x` shows a "HTTPS required" page on purpose.
+
+## Upgrading from the single-password version
+
+Sign in with **your name** and the existing password. The vault is upgraded automatically: your name becomes your login, and you can add other people afterwards.
+
+## Local development
+
+```sh
+TLS=off PORT=8099 DATA_DIR=./data node server.js
+# open http://localhost:8099 (localhost counts as a secure context)
+```

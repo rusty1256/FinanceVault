@@ -1,0 +1,1134 @@
+import {
+  ITERATIONS, deriveKeys, encryptJSON, decryptJSON, newDataKey, unwrapDataKey, makeCredential, userKeyFor,
+} from './crypto.js';
+import {
+  FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
+  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile,
+} from './model.js';
+
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' });
+const money = (n) => (Math.abs(n) < 0.005 ? '–' : fmt.format(n));
+const PERIOD_LABELS = ['Week', 'Month', 'Quarter', 'Year'];
+const PERIOD_CLS = ['c-w', 'c-m', 'c-q', 'c-y'];
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const UPCOMING_DAYS = 60;
+const POLL_MS = 15e3;
+
+// Session state. Lives only in memory; locking reloads the page to wipe it.
+const S = {
+  dek: null, auth: null, me: null, users: [], version: 0,
+  data: null, base: null, // base = last version known to be on the server
+  saveTimer: null, saving: null, pending: false, syncing: null, needSync: false,
+  undo: [], redo: [], lastSnap: '',
+  open: new Set(), // item ids with the details row open
+  tagPicker: null, // item id whose tag picker is open
+  status: { text: 'Saved · encrypted', kind: 'ok' },
+  lastActive: Date.now(),
+};
+
+// ------------------------------------------------------------------ utils
+
+// Which sections/groups are folded is a per-device view preference. Only
+// random ids are stored, nothing about the budget itself.
+const COLLAPSE_KEY = 'financevault:collapsed';
+const collapsed = new Set((() => { try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '[]'); } catch { return []; } })());
+const isCollapsed = (id) => collapsed.has(id);
+function setCollapsed(id, on) {
+  if (on) collapsed.add(id); else collapsed.delete(id);
+  localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed]));
+}
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  let value;
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') for (const [p, val] of Object.entries(v)) el.style.setProperty(p, val);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k === 'value') value = v;
+    else if (k === 'checked') el.checked = Boolean(v);
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  if (value !== undefined) {
+    el.value = value;
+    if ('defaultValue' in el && tag !== 'select') el.defaultValue = String(value);
+  }
+  return el;
+}
+
+async function api(method, path, body, auth = S.auth) {
+  const headers = {};
+  if (auth) headers.Authorization = 'Bearer ' + auth;
+  if (body) headers['Content-Type'] = 'application/json';
+  const r = await fetch('/api' + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit',
+  });
+  let j = {};
+  try { j = await r.json(); } catch { /* empty */ }
+  if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status, retryAfter: j.retryAfter });
+  return j;
+}
+
+const waitText = (s) => (s >= 120 ? `${Math.ceil(s / 60)} minutes` : `${s} seconds`);
+function errorText(e) {
+  if (e.status === 401) return 'Wrong name or password.';
+  if (e.status === 429) return `Too many attempts. Try again in ${waitText(e.retryAfter || 30)}.`;
+  if (e.name === 'OperationError') return 'Could not decrypt. Wrong password or damaged data.';
+  return e.message || String(e);
+}
+
+function strength(pw) {
+  let pool = 0;
+  if (/[a-z]/.test(pw)) pool += 26;
+  if (/[A-Z]/.test(pw)) pool += 26;
+  if (/\d/.test(pw)) pool += 10;
+  if (/[^a-zA-Z\d]/.test(pw)) pool += 33;
+  return pw.length * Math.log2(pool || 1); // rough entropy in bits
+}
+function passwordProblem(pw, pw2) {
+  if (pw.length < 12) return 'Use at least 12 characters.';
+  if (pw !== pw2) return 'Passwords do not match.';
+  if (strength(pw) < 50) return 'That password is too easy to guess. Try a longer passphrase.';
+  return null;
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const fmtDateTime = (iso) => new Date(iso).toLocaleString('en-AU', { dateStyle: 'medium', timeStyle: 'short' });
+const fmtDay = (d) => d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+
+async function decryptUsers(list) {
+  return Promise.all(list.map(async (u) => ({ id: u.id, createdAt: u.createdAt, name: await decryptJSON(S.dek, u.name).catch(() => '?') })));
+}
+const myName = () => S.users.find((u) => u.id === S.me.id)?.name || '';
+
+// ------------------------------------------------------------------ gate
+
+function showScreen(id) {
+  for (const s of ['screen-loading', 'screen-insecure', 'screen-unlock', 'screen-setup']) $(s).hidden = s !== id;
+  const focus = { 'screen-unlock': 'unlock-name', 'screen-setup': 'setup-code' }[id];
+  if (focus) $(focus).focus();
+}
+
+async function boot() {
+  if (!window.isSecureContext || !globalThis.crypto?.subtle) return showScreen('screen-insecure');
+  try {
+    const meta = await api('GET', '/meta?u=' + '0'.repeat(64));
+    $('unlock-note').hidden = !meta.legacy;
+    showScreen(meta.initialized ? 'screen-unlock' : 'screen-setup');
+  } catch (e) {
+    $('screen-loading').textContent = 'Could not reach the server: ' + errorText(e);
+  }
+}
+
+$('setup-pw').addEventListener('input', (e) => {
+  const bits = strength(e.target.value);
+  const bar = $('setup-meter');
+  bar.style.setProperty('width', Math.min(100, (bits / 90) * 100) + '%');
+  bar.className = bits < 50 ? 'weak' : bits < 75 ? 'ok' : 'strong';
+});
+
+$('screen-setup').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('setup-err');
+  const btn = e.target.querySelector('button[type=submit]');
+  const name = $('setup-name').value.trim();
+  const pw = $('setup-pw').value;
+  if (!name) return (err.textContent = 'Enter your name.');
+  const problem = passwordProblem(pw, $('setup-pw2').value);
+  if (problem) return (err.textContent = problem);
+  let data;
+  try {
+    const paste = $('setup-paste').value.trim();
+    data = paste ? importSheet(paste) : blankData();
+  } catch (ex) {
+    return (err.textContent = 'Import failed: ' + ex.message);
+  }
+  btn.disabled = true;
+  err.textContent = 'Encrypting…';
+  try {
+    const dek = await newDataKey();
+    const { cred } = await makeCredential(name, pw, dek);
+    const enc = await encryptJSON(dek, data);
+    await api('POST', '/setup', { code: $('setup-code').value, user: cred, ...enc }, null);
+    await signIn(name, pw);
+    e.target.reset();
+  } catch (ex) {
+    err.textContent = ex.status === 403 ? 'Wrong setup code. Check the container log.' : errorText(ex);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('screen-unlock').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('unlock-err');
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  err.textContent = 'Unlocking…';
+  try {
+    await signIn($('unlock-name').value, $('unlock-pw').value);
+    $('unlock-pw').value = '';
+  } catch (ex) {
+    err.textContent = errorText(ex);
+    $('unlock-pw').select();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function signIn(name, pw) {
+  if (!name.trim()) throw new Error('Enter your name.');
+  const meta = await api('GET', '/meta?u=' + await userKeyFor(name));
+  const { kek, auth } = await deriveKeys(pw, meta.salt, meta.iterations);
+  if (meta.legacy) {
+    // One-time upgrade from the single-password format.
+    const old = await api('GET', '/vault', null, auth);
+    const data = migrateData(await decryptJSON(kek, old));
+    const dek = await newDataKey();
+    const { cred } = await makeCredential(name, pw, dek);
+    await api('POST', '/migrate', { user: cred, ...(await encryptJSON(dek, data)) }, auth);
+    return signIn(name, pw);
+  }
+  const v = await api('GET', '/vault', null, auth);
+  S.dek = await unwrapDataKey(kek, v.me.wrap);
+  S.auth = auth;
+  S.me = v.me;
+  S.users = await decryptUsers(v.users);
+  S.data = migrateData(await decryptJSON(S.dek, v));
+  S.base = clone(S.data);
+  S.version = v.version;
+  S.lastSnap = JSON.stringify(S.data);
+  enterApp();
+}
+
+function enterApp() {
+  $('gate').hidden = true;
+  $('app').hidden = false;
+  render();
+  startIdleWatch();
+  setInterval(checkRemote, POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRemote(); });
+  document.addEventListener('keydown', onKey);
+}
+
+async function lock() {
+  try { await flushSave(); } catch { /* reload anyway */ }
+  location.reload(); // drops keys and data from memory
+}
+
+function startIdleWatch() {
+  const bump = () => (S.lastActive = Date.now());
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+    addEventListener(ev, bump, { passive: true });
+  }
+  setInterval(() => {
+    const mins = Number(S.data.settings.idleMinutes) || 10;
+    if (Date.now() - S.lastActive > mins * 60e3) lock();
+  }, 10e3);
+}
+
+addEventListener('beforeunload', (e) => {
+  if (S.pending || S.saving) e.preventDefault();
+});
+
+// --------------------------------------------------------- saving & sync
+
+function setStatus(text, kind = '') {
+  S.status = { text, kind };
+  const el = $('status');
+  if (el) { el.textContent = text; el.className = 'status ' + kind; }
+}
+
+/** Call after every edit to S.data. Records undo and schedules an encrypted save. */
+function changed() {
+  const snap = JSON.stringify(S.data);
+  if (snap === S.lastSnap) return;
+  S.undo.push(S.lastSnap);
+  if (S.undo.length > 200) S.undo.shift();
+  S.redo = [];
+  S.lastSnap = snap;
+  markDirty();
+}
+
+function markDirty() {
+  S.pending = true;
+  setStatus('Unsaved changes…');
+  updateUndoButtons();
+  clearTimeout(S.saveTimer);
+  S.saveTimer = setTimeout(flushSave, 700);
+}
+
+async function flushSave() {
+  clearTimeout(S.saveTimer);
+  while (S.saving || S.syncing) await (S.saving || S.syncing);
+  if (!S.pending) return;
+  S.pending = false;
+  const snap = JSON.stringify(S.data);
+  S.saving = (async () => {
+    setStatus('Saving…');
+    try {
+      const enc = await encryptJSON(S.dek, JSON.parse(snap));
+      const r = await api('PUT', '/vault', { version: S.version, ...enc });
+      S.version = r.version;
+      S.base = JSON.parse(snap);
+      if (!S.pending) setStatus('Saved · encrypted', 'ok');
+    } catch (e) {
+      S.pending = true;
+      if (e.status === 409) S.needSync = true;
+      else if (e.status === 401 || e.status === 429) setStatus('Session rejected. Lock and unlock again.', 'err');
+      else {
+        setStatus('Save failed. Retrying…', 'err');
+        S.saveTimer = setTimeout(flushSave, 5000);
+      }
+    }
+  })();
+  try { await S.saving; } finally { S.saving = null; }
+  if (S.needSync) {
+    S.needSync = false;
+    await syncFromServer();
+    await flushSave();
+  }
+}
+
+async function checkRemote() {
+  if (!S.dek || S.saving || S.syncing || document.hidden) return;
+  try {
+    const r = await api('GET', '/version');
+    if (r.version !== S.version) await syncFromServer();
+  } catch { /* offline: try again next tick */ }
+}
+
+/** Pull a newer version saved on another device, merging any unsaved local edits into it. */
+function syncFromServer() {
+  if (S.syncing) return S.syncing;
+  S.syncing = (async () => {
+    const v = await api('GET', '/vault');
+    const theirs = migrateData(await decryptJSON(S.dek, v));
+    S.users = await decryptUsers(v.users);
+    S.me = v.me;
+    const hadLocal = S.pending;
+    reconcile(S.data, hadLocal ? merge3(S.base, S.data, theirs) : theirs);
+    S.base = theirs;
+    S.version = v.version;
+    S.lastSnap = JSON.stringify(S.data);
+    S.undo = [];
+    S.redo = [];
+    render({ keepTyping: true });
+    if (hadLocal) {
+      setStatus('Merged with changes from another device', 'ok');
+      markDirty();
+    } else {
+      setStatus('Updated from another device', 'ok');
+    }
+  })().finally(() => { S.syncing = null; });
+  return S.syncing;
+}
+
+// ---------------------------------------------------------------- undo
+
+function applySnapshot(snap) {
+  reconcile(S.data, JSON.parse(snap));
+  S.lastSnap = snap;
+  markDirty();
+  render();
+}
+function undo() {
+  if (!S.undo.length) return;
+  S.redo.push(S.lastSnap);
+  applySnapshot(S.undo.pop());
+}
+function redo() {
+  if (!S.redo.length) return;
+  S.undo.push(S.lastSnap);
+  applySnapshot(S.redo.pop());
+}
+function updateUndoButtons() {
+  const u = $('btn-undo');
+  const r = $('btn-redo');
+  if (u) u.disabled = !S.undo.length;
+  if (r) r.disabled = !S.redo.length;
+}
+
+function onKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || $('settings').open) return;
+  const k = e.key.toLowerCase();
+  if (k !== 'z' && k !== 'y') return;
+  // Let text fields undo their own typing; otherwise undo the last change.
+  const a = document.activeElement;
+  if (a && 'defaultValue' in a && a.tagName !== 'SELECT' && a.value !== a.defaultValue) return;
+  e.preventDefault();
+  if (k === 'y' || e.shiftKey) redo(); else undo();
+}
+
+// ------------------------------------------------------------------ render
+
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  setTimeout(() => { renderQueued = false; render(); }, 0);
+}
+
+function render({ keepTyping = false } = {}) {
+  const a = document.activeElement;
+  const focus = a?.dataset?.k ? { k: a.dataset.k, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
+  const picker = S.tagPicker ? tagPickerEl() : null;
+  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar(), jumpBar()), h('div', { class: 'content' },
+    kpis(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
+    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()), picker].filter(Boolean));
+  updateUndoButtons();
+  positionTagPicker();
+  if (focus) {
+    const el = document.querySelector(`[data-k="${CSS.escape(focus.k)}"]`);
+    if (el) {
+      if (keepTyping && el.value !== focus.v) el.value = focus.v;
+      el.focus();
+      try { if (focus.s != null) el.setSelectionRange(focus.s, focus.e); } catch { /* not a text input */ }
+    }
+  }
+}
+
+function commit(fn) {
+  return (e) => { fn(e.target.value, e); changed(); scheduleRender(); };
+}
+
+const textIn = (k, value, set, attrs = {}) =>
+  h('input', { type: 'text', ...attrs, dataset: { k }, value: value ?? '', onchange: commit(set) });
+
+const parseAmount = (v) => {
+  const n = parseFloat(String(v).replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+};
+const amountIn = (k, value, set) =>
+  h('input', {
+    type: 'text', inputmode: 'decimal', class: 'num', placeholder: '0.00', 'aria-label': 'Amount', dataset: { k },
+    value: value ? Number(value).toFixed(2) : '', onchange: commit((v) => set(parseAmount(v))),
+  });
+
+const freqIn = (k, value, set) =>
+  h('select', { dataset: { k }, value, 'aria-label': 'Frequency', onchange: commit(set) },
+    Object.entries(FREQ).map(([key, f]) => h('option', { value: key }, f.label)));
+
+const periodCells = (yearly, cls = '') =>
+  periods(yearly).map((n, i) => h('td', { class: `num ${PERIOD_CLS[i]} ${cls}${n < 0 ? ' neg' : ''}`, 'data-label': PERIOD_LABELS[i] }, money(n)));
+
+const tagById = (id) => S.data.tags.find((t) => t.id === id);
+const sectionYearly = (s) => s.items.reduce((sum, i) => sum + toYearly(i.amount, i.freq), 0);
+const incomeYearly = () => S.data.income.reduce((sum, i) => sum + toYearly(i.amount, i.freq), 0);
+const spendYearly = () => S.data.sections.reduce((sum, s) => sum + sectionYearly(s), 0);
+
+/** Remember the old price (once per day) before an amount or frequency change. */
+function recordPrice(it) {
+  if (!(Number(it.amount) > 0)) return;
+  const t = today();
+  it.history ??= [];
+  if (it.history.at(-1)?.date === t) return;
+  it.history.push({ date: t, amount: it.amount, freq: it.freq });
+}
+const setAmount = (it, v) => { if (v !== it.amount) { recordPrice(it); it.amount = v; } };
+const setFreq = (it, v) => { if (v !== it.freq) { recordPrice(it); it.freq = v; } };
+
+function priceChange(it) {
+  const last = it.history?.at(-1);
+  if (!last) return null;
+  const prev = toYearly(last.amount, last.freq);
+  const cur = toYearly(it.amount, it.freq);
+  if (!prev || Math.abs(cur - prev) < 0.005) return null;
+  return { pct: ((cur - prev) / prev) * 100, last };
+}
+
+function topbar() {
+  return h('header', { class: 'topbar' },
+    h('div', { class: 'brand' }, h('span', { class: 'lock-icon', 'aria-hidden': 'true' }), 'FinanceVault'),
+    h('span', { id: 'status', class: 'status ' + S.status.kind }, S.status.text),
+    h('div', { class: 'spacer' }),
+    h('span', { class: 'muted small who' }, myName()),
+    h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
+    h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'),
+    h('button', { onclick: openSettings }, 'Settings'),
+    h('button', { class: 'primary', onclick: lock }, 'Lock'));
+}
+
+function kpis() {
+  const inc = incomeYearly();
+  const out = spendYearly();
+  const tile = (label, y, cls = '') => h('div', { class: 'kpi' },
+    h('div', { class: 'kpi-label' }, label),
+    h('div', { class: 'kpi-value ' + cls }, money(y / 12)),
+    h('div', { class: 'kpi-sub' }, `${money(y / 52)} / wk · ${money(y)} / yr`));
+  return h('div', { class: 'kpis', id: 'card-top' },
+    tile('Income / month', inc),
+    tile('Spending / month', out),
+    tile('Net / month', inc - out, inc - out < 0 ? 'neg' : 'pos'));
+}
+
+function upcomingCard() {
+  const list = [];
+  let anyDates = false;
+  for (const s of S.data.sections) for (const it of s.items) {
+    if (!it.nextDue) continue;
+    anyDates = true;
+    const d = nextOccurrence(it.nextDue, it.freq);
+    if (!d) continue;
+    const days = daysUntil(d);
+    if (days <= UPCOMING_DAYS) list.push({ it, s, d, days });
+  }
+  list.sort((a, b) => a.d - b.d);
+  const when = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `in ${n} days`);
+  const where = (s, it) => [s.name, s.groups.find((g) => g.id === it.group)?.name].filter(Boolean).join(' › ');
+  return h('section', { class: 'card', id: 'card-due' },
+    h('div', { class: 'card-head' }, h('h2', {}, `Due in the next ${UPCOMING_DAYS} days`),
+      list.length ? h('span', { class: 'muted' }, money(list.reduce((t, x) => t + (Number(x.it.amount) || 0), 0)) + ' total') : null),
+    list.length
+      ? h('div', { class: 'table-wrap' }, h('table', { class: 'upcoming' }, h('tbody', {}, list.map(({ it, s, d, days }) =>
+        h('tr', { class: days <= 7 ? 'soon' : '' },
+          h('td', {}, fmtDay(d)),
+          h('td', { class: 'muted' }, when(days)),
+          h('td', {}, it.name || 'Untitled'),
+          h('td', { class: 'muted' }, where(s, it)),
+          h('td', { class: 'num' }, money(Number(it.amount) || 0)))))))
+      : h('p', { class: 'muted small pad' }, anyDates
+        ? 'Nothing due soon.'
+        : 'Set a date in the "Next due" column of a bill and it will show here. Recurring dates roll forward on their own.'));
+}
+
+function tagLegend() {
+  if (!S.data.tags.length) return null;
+  return h('div', { class: 'legend' }, S.data.tags.map((t) =>
+    h('span', { class: 'chip', style: { '--tag': t.color } }, h('i'), t.name)));
+}
+
+function offsetCard() {
+  const req = spendYearly();
+  const inc = incomeYearly();
+  const rows = S.data.sections.map((s) => {
+    const y = sectionYearly(s);
+    const t = s.transfer;
+    const ty = toYearly(t.amount, t.freq);
+    const diff = (ty - y) / FREQ[t.freq].per;
+    return h('tr', {},
+      h('td', {}, s.name, s.account ? h('span', { class: 'acct' }, s.account) : null),
+      h('td', {}, amountIn(`tr-a-${s.id}`, t.amount, (v) => (t.amount = v))),
+      h('td', {}, freqIn(`tr-f-${s.id}`, t.freq, (v) => (t.freq = v))),
+      ...periodCells(y),
+      h('td', { class: 'num ' + (t.amount ? (diff < -0.005 ? 'neg' : 'pos') : 'muted') },
+        t.amount ? `${diff >= 0 ? '+' : ''}${money(diff)} / ${FREQ[t.freq].short}` : ''),
+      h('td'));
+  });
+  const incomeRows = S.data.income.map((i, idx) => h('tr', {},
+    h('td', {}, textIn(`in-n-${i.id}`, i.name, (v) => (i.name = v), { placeholder: 'Name', class: 'item-in' })),
+    h('td', {}, amountIn(`in-a-${i.id}`, i.amount, (v) => (i.amount = v))),
+    h('td', {}, freqIn(`in-f-${i.id}`, i.freq, (v) => (i.freq = v))),
+    ...periodCells(toYearly(i.amount, i.freq)),
+    h('td'),
+    h('td', {}, h('button', {
+      class: 'icon', title: 'Remove', 'aria-label': 'Remove income',
+      onclick: () => { S.data.income.splice(idx, 1); changed(); render(); },
+    }, '✕'))));
+
+  return h('section', { class: 'card', id: 'card-offset' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Offset')),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {},
+        h('th', {}, 'Bucket'), h('th', { class: 'num' }, 'Actual transferred'), h('th'),
+        PERIOD_LABELS.map((p) => h('th', { class: 'num' }, p)),
+        h('th', { class: 'num' }, 'vs required'), h('th'))),
+      h('tbody', {}, rows,
+        h('tr', { class: 'total' }, h('td', {}, 'Sub-total'), h('td'), h('td'), ...periodCells(req), h('td'), h('td')),
+        h('tr', { class: 'group' }, h('td', { colspan: 9 }, 'Income')),
+        incomeRows,
+        h('tr', {}, h('td', { colspan: 9 }, h('button', {
+          class: 'link',
+          onclick: () => { S.data.income.push({ id: uid(), name: '', amount: 0, freq: 'weekly' }); changed(); render(); },
+        }, '+ Add income'))),
+        h('tr', { class: 'total net' }, h('td', {}, 'Net'), h('td'), h('td'), ...periodCells(inc - req), h('td'), h('td'))))));
+}
+
+function accountsCard() {
+  const accts = new Map();
+  for (const s of S.data.sections) {
+    const key = s.account || '';
+    const a = accts.get(key) || { req: 0, transfer: 0, sections: [] };
+    a.req += sectionYearly(s);
+    a.transfer += toYearly(s.transfer.amount, s.transfer.freq);
+    a.sections.push(s.name);
+    accts.set(key, a);
+  }
+  const rows = [...accts.entries()].map(([name, a]) => {
+    const diff = (a.transfer - a.req) / 52;
+    return h('tr', {},
+      h('td', {}, name ? h('strong', {}, name) : h('span', { class: 'muted' }, 'No account set')),
+      h('td', { class: 'muted wrap' }, a.sections.join(', ')),
+      ...periodCells(a.req),
+      h('td', { class: 'num' }, money(a.transfer / 52)),
+      h('td', { class: 'num ' + (a.transfer ? (diff < -0.005 ? 'neg' : 'pos') : 'muted') }, a.transfer ? `${diff >= 0 ? '+' : ''}${money(diff)}` : ''));
+  });
+  return h('section', { class: 'card', id: 'card-accounts' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'By account'),
+      h('span', { class: 'muted small' }, 'Set the account on each section (e.g. Joint or Personal). Transfers come from the Offset table.')),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {},
+        h('th', {}, 'Account'), h('th', {}, 'Covers'),
+        PERIOD_LABELS.map((p) => h('th', { class: 'num' }, `Needs / ${p.toLowerCase()}`)),
+        h('th', { class: 'num' }, 'Transferred / wk'), h('th', { class: 'num' }, 'Over/under / wk'))),
+      h('tbody', {}, rows))));
+}
+
+function sectionCard(s, sIdx) {
+  const secs = S.data.sections;
+  const groups = s.groups;
+  const hasGroups = groups.length > 0;
+  const ncols = hasGroups ? 12 : 11;
+  const move = (d) => { const j = sIdx + d; if (j < 0 || j >= secs.length) return; [secs[sIdx], secs[j]] = [secs[j], secs[sIdx]]; changed(); render(); };
+  const groupOf = (it) => (groups.some((g) => g.id === it.group) ? it.group : '');
+  const lastIndexIn = (groupId) => { let at = -1; s.items.forEach((x, i) => { if (groupOf(x) === groupId) at = i; }); return at; };
+
+  const addItem = (groupId) => {
+    const it = newItem(groupId);
+    const at = lastIndexIn(groupId);
+    s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
+    const g = groups.find((x) => x.id === groupId);
+    if (g) setCollapsed(g.id, false);
+    changed(); render();
+    document.querySelector(`[data-k="it-n-${it.id}"]`)?.focus();
+  };
+
+  const detailsRow = (it) => h('tr', { class: 'details' + (groupOf(it) ? ' in-group' : '') }, h('td', { colspan: ncols },
+    h('div', { class: 'details-grid' },
+      h('label', { class: 'notes' }, 'Notes',
+        h('textarea', {
+          rows: '3', dataset: { k: `it-notes-${it.id}` }, value: it.notes || '',
+          placeholder: 'Policy number, reference, phone number, renewal notes…', onchange: commit((v) => (it.notes = v)),
+        })),
+      h('div', { class: 'history' },
+        h('div', { class: 'label' }, 'Price history'),
+        it.history?.length
+          ? h('ul', {}, [...it.history].reverse().map((p) => h('li', {},
+            `Until ${new Date(p.date).toLocaleDateString('en-AU', { dateStyle: 'medium' })}: ${money(p.amount)} ${FREQ[p.freq].label.toLowerCase()}`,
+            h('span', { class: 'muted' }, ` (${money(toYearly(p.amount, p.freq))}/yr)`),
+            h('button', {
+              class: 'icon', title: 'Remove entry', 'aria-label': 'Remove entry',
+              onclick: () => { it.history.splice(it.history.indexOf(p), 1); changed(); render(); },
+            }, '✕'))))
+          : h('p', { class: 'muted small' }, 'Changes to the amount are recorded here automatically.')))));
+
+  const itemRow = (it) => {
+    const tags = (it.tags || []).map(tagById).filter(Boolean);
+    const tag = tags[0];
+    const moveItem = (d) => {
+      const idx = s.items.indexOf(it);
+      const g = groupOf(it);
+      let j = idx + d;
+      while (j >= 0 && j < s.items.length && groupOf(s.items[j]) !== g) j += d;
+      if (j < 0 || j >= s.items.length) return;
+      [s.items[idx], s.items[j]] = [s.items[j], s.items[idx]]; changed(); render();
+    };
+    const next = nextOccurrence(it.nextDue, it.freq);
+    const pc = priceChange(it);
+    const open = S.open.has(it.id);
+    const hasDetails = Boolean(it.notes) || it.history?.length > 0;
+    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : ''), style: tag ? { '--tag': tag.color } : null },
+      h('td', { class: 'tagcell c-tag' }, tagButton(it, tags)),
+      h('td', { class: 'c-name' }, textIn(`it-n-${it.id}`, it.name, (v) => (it.name = v), { placeholder: 'Item', class: 'item-in', 'aria-label': 'Item' })),
+      h('td', { class: 'c-prov' }, textIn(`it-p-${it.id}`, it.provider, (v) => (it.provider = v), { placeholder: 'Provider', class: 'prov-in', 'aria-label': 'Provider' })),
+      h('td', { class: 'c-due', 'data-label': 'Next due' }, h('input', {
+        type: 'date', class: 'date-in' + (next && daysUntil(next) <= 7 ? ' soon' : ''), 'aria-label': 'Next due', dataset: { k: `it-d-${it.id}` },
+        value: next ? isoDate(next) : '', title: 'Next due date. It rolls forward by the frequency once it passes.',
+        onchange: commit((v) => (it.nextDue = v)),
+      })),
+      h('td', { class: 'c-amt' }, h('div', { class: 'amt-wrap' },
+        amountIn(`it-a-${it.id}`, it.amount, (v) => setAmount(it, v)),
+        pc ? h('span', {
+          class: 'delta ' + (pc.pct > 0 ? 'up' : 'down'),
+          title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}`,
+        }, `${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}%`) : null)),
+      h('td', { class: 'c-freq' }, freqIn(`it-f-${it.id}`, it.freq, (v) => setFreq(it, v))),
+      ...periodCells(toYearly(it.amount, it.freq)),
+      hasGroups ? h('td', { class: 'c-grp' }, h('select', {
+        class: 'grpsel', title: 'Group', 'aria-label': 'Group', dataset: { k: `it-g-${it.id}` }, value: groupOf(it),
+        onchange: commit((v) => {
+          s.items.splice(s.items.indexOf(it), 1);
+          it.group = v;
+          const at = lastIndexIn(v);
+          s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
+        }),
+      }, h('option', { value: '' }, 'No group'), groups.map((g) => h('option', { value: g.id }, g.name)))) : null,
+      h('td', { class: 'row-actions c-act' },
+        h('button', {
+          class: 'icon' + (hasDetails ? ' has' : '') + (open ? ' on' : ''), title: 'Notes and price history', 'aria-label': 'Notes and price history', 'aria-expanded': String(open),
+          onclick: () => { if (open) S.open.delete(it.id); else S.open.add(it.id); render(); },
+        }, '☰'),
+        h('button', { class: 'icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => moveItem(-1) }, '↑'),
+        h('button', { class: 'icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => moveItem(1) }, '↓'),
+        h('button', {
+          class: 'icon', title: 'Remove', 'aria-label': 'Remove item',
+          onclick: () => { if (!it.name || confirm(`Remove "${it.name}"?`)) { s.items.splice(s.items.indexOf(it), 1); changed(); render(); } },
+        }, '✕'))),
+    open ? detailsRow(it) : null];
+  };
+
+  const ungrouped = s.items.filter((it) => !groupOf(it));
+  const groupBlocks = groups.map((g, gIdx) => {
+    const items = s.items.filter((it) => it.group === g.id);
+    const gy = items.reduce((sum, it) => sum + toYearly(it.amount, it.freq), 0);
+    const moveGroup = (d) => { const j = gIdx + d; if (j < 0 || j >= groups.length) return; [groups[gIdx], groups[j]] = [groups[j], groups[gIdx]]; changed(); render(); };
+    return [
+      h('tr', { class: 'group-head' },
+        h('td', { class: 'tagcell' }),
+        h('td', { colspan: 5, class: 'c-gname' }, h('div', { class: 'group-title' },
+          h('button', {
+            class: 'icon toggle', title: isCollapsed(g.id) ? 'Expand' : 'Collapse', 'aria-expanded': String(!isCollapsed(g.id)),
+            onclick: () => { setCollapsed(g.id, !isCollapsed(g.id)); render(); },
+          }, isCollapsed(g.id) ? '▸' : '▾'),
+          h('input', { type: 'text', class: 'group-in', 'aria-label': 'Group name', dataset: { k: `g-n-${g.id}` }, value: g.name, onchange: commit((v) => (g.name = v.trim() || 'Group')) }),
+          h('span', { class: 'muted small' }, `${items.length} item${items.length === 1 ? '' : 's'}`))),
+        ...periodCells(gy),
+        hasGroups ? h('td', { class: 'c-grp' }) : null,
+        h('td', { class: 'row-actions c-act' },
+          h('button', { class: 'icon', title: 'Move group up', 'aria-label': 'Move group up', onclick: () => moveGroup(-1) }, '↑'),
+          h('button', { class: 'icon', title: 'Move group down', 'aria-label': 'Move group down', onclick: () => moveGroup(1) }, '↓'),
+          h('button', {
+            class: 'icon', title: 'Delete group', 'aria-label': 'Delete group',
+            onclick: () => {
+              if (items.length && !confirm(`Delete the "${g.name}" group? Its ${items.length} items will be kept, without a group.`)) return;
+              for (const it of items) it.group = '';
+              groups.splice(gIdx, 1); changed(); render();
+            },
+          }, '✕'))),
+      isCollapsed(g.id) ? null : [
+        items.map(itemRow),
+        h('tr', { class: 'in-group add' }, h('td', { colspan: ncols }, h('button', { class: 'link', onclick: () => addItem(g.id) }, `+ Add item to ${g.name}`))),
+      ],
+    ];
+  });
+
+  const y = sectionYearly(s);
+  const folded = isCollapsed(s.id);
+  return h('section', { class: 'card' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
+    h('div', { class: 'card-head' },
+      h('button', {
+        class: 'icon toggle', title: folded ? 'Expand' : 'Collapse', 'aria-expanded': String(!folded),
+        onclick: () => { setCollapsed(s.id, !folded); render(); },
+      }, folded ? '▸' : '▾'),
+      h('input', { class: 'title-in', type: 'text', 'aria-label': 'Section name', dataset: { k: `s-n-${s.id}` }, value: s.name, onchange: commit((v) => (s.name = v.trim() || 'Untitled')) }),
+      h('input', { class: 'acct-in', type: 'text', placeholder: 'Acct', title: 'Account it is paid from', 'aria-label': 'Account', dataset: { k: `s-a-${s.id}` }, value: s.account || '', onchange: commit((v) => (s.account = v.trim())) }),
+      h('span', { class: 'muted' }, `${money(y / 12)} / month · ${s.items.length} item${s.items.length === 1 ? '' : 's'}`),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'icon', title: 'Move section up', 'aria-label': 'Move section up', onclick: () => move(-1) }, '↑'),
+      h('button', { class: 'icon', title: 'Move section down', 'aria-label': 'Move section down', onclick: () => move(1) }, '↓'),
+      h('button', {
+        class: 'icon', title: 'Delete section', 'aria-label': 'Delete section',
+        onclick: () => { if (confirm(`Delete the "${s.name}" section and its ${s.items.length} items?`)) { secs.splice(sIdx, 1); changed(); render(); } },
+      }, '🗑')),
+    folded ? null : h('div', { class: 'table-wrap' }, h('table', { class: 'sec-table' },
+      h('thead', {}, h('tr', {},
+        h('th', { class: 'tagcell' }), h('th', {}, 'Item'), h('th', {}, 'Provider'), h('th', {}, 'Next due'),
+        h('th', { class: 'num' }, 'Amount'), h('th', {}, 'Every'),
+        PERIOD_LABELS.map((p) => h('th', { class: 'num' }, p)), hasGroups ? h('th', {}, 'Group') : null, h('th'))),
+      h('tbody', {}, ungrouped.map(itemRow),
+        h('tr', { class: 'add' }, h('td', { colspan: ncols }, h('div', { class: 'add-row' },
+          h('button', { class: 'link', onclick: () => addItem('') }, '+ Add item'),
+          h('button', {
+            class: 'link',
+            onclick: () => {
+              const g = { id: uid(), name: 'New group' };
+              groups.push(g); changed(); render();
+              document.querySelector(`[data-k="g-n-${g.id}"]`)?.select();
+            },
+          }, '+ Add group')))),
+        groupBlocks,
+        h('tr', { class: 'total' }, h('td', { class: 'tagcell' }), h('td', { colspan: 5, class: 'c-gname' }, 'Total'), ...periodCells(y), hasGroups ? h('td', { class: 'c-grp' }) : null, h('td', { class: 'c-act' }))))));
+}
+
+function jumpBar() {
+  const go = (id, expandId) => () => {
+    S.tagPicker = null;
+    if (expandId && isCollapsed(expandId)) { setCollapsed(expandId, false); render(); }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const chip = (label, id, sub, expandId) => h('button', { class: 'jump', onclick: go(id, expandId) },
+    label, sub ? h('span', { class: 'muted' }, sub) : null);
+  const anyOpen = S.data.sections.some((s) => !isCollapsed(s.id));
+  return h('nav', { class: 'jumpbar', 'aria-label': 'Jump to' },
+    chip('Summary', 'card-top'), chip('Due', 'card-due'), chip('Offset', 'card-offset'), chip('Accounts', 'card-accounts'),
+    h('span', { class: 'sep', 'aria-hidden': 'true' }),
+    S.data.sections.map((s) => chip(s.name, `sec-${s.id}`, money(sectionYearly(s) / 12), s.id)),
+    S.data.tags.length ? chip('Tags', 'card-tags') : null,
+    h('span', { class: 'sep', 'aria-hidden': 'true' }),
+    h('button', {
+      class: 'jump', title: 'Fold or unfold every section',
+      onclick: () => { for (const s of S.data.sections) setCollapsed(s.id, anyOpen); render(); },
+    }, anyOpen ? 'Collapse all' : 'Expand all'));
+}
+
+const findItem = (id) => {
+  for (const s of S.data.sections) for (const it of s.items) if (it.id === id) return it;
+  return null;
+};
+
+const tagButton = (it, tags) => h('button', {
+  class: 'tagbtn', 'aria-haspopup': 'dialog', 'aria-expanded': String(S.tagPicker === it.id),
+  title: tags.length ? 'Tags: ' + tags.map((t) => t.name).join(', ') : 'Add tags', 'aria-label': 'Tags',
+  dataset: { k: `it-t-${it.id}`, tagpick: it.id },
+  onclick: (e) => { e.stopPropagation(); S.tagPicker = S.tagPicker === it.id ? null : it.id; render(); },
+}, tags.length ? tags.map((t) => h('i', { style: { '--tag': t.color } })) : h('span', {}, '+'));
+
+function tagPickerEl() {
+  const it = findItem(S.tagPicker);
+  if (!it) { S.tagPicker = null; return null; }
+  const close = () => { S.tagPicker = null; render(); };
+  return h('div', { class: 'tag-picker', role: 'dialog', 'aria-label': `Tags for ${it.name || 'item'}`, onclick: (e) => e.stopPropagation() },
+    h('div', { class: 'small muted' }, it.name || 'Item'),
+    S.data.tags.length
+      ? S.data.tags.map((t) => h('label', { class: 'tag-opt', style: { '--tag': t.color } },
+        h('input', {
+          type: 'checkbox', checked: (it.tags || []).includes(t.id), dataset: { k: `tp-${it.id}-${t.id}` },
+          onchange: (e) => {
+            const on = new Set(it.tags || []);
+            if (e.target.checked) on.add(t.id); else on.delete(t.id);
+            it.tags = S.data.tags.map((x) => x.id).filter((id) => on.has(id)); // keep legend order
+            changed(); render();
+          },
+        }), h('i'), t.name))
+      : h('p', { class: 'muted small' }, 'No tags yet. Add them in Settings.'),
+    h('button', { class: 'link', onclick: close }, 'Done'));
+}
+
+function positionTagPicker() {
+  const p = document.querySelector('.tag-picker');
+  const b = S.tagPicker && document.querySelector(`[data-tagpick="${CSS.escape(S.tagPicker)}"]`);
+  if (!p || !b) return;
+  const r = b.getBoundingClientRect();
+  p.style.setProperty('left', Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + 'px');
+  const below = r.bottom + 4;
+  p.style.setProperty('top', (below + p.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - p.offsetHeight - 4) : below) + 'px');
+}
+
+function closeTagPicker() {
+  if (!S.tagPicker) return;
+  S.tagPicker = null;
+  document.querySelector('.tag-picker')?.remove();
+  document.querySelectorAll('.tagbtn[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+document.addEventListener('click', closeTagPicker);
+addEventListener('scroll', closeTagPicker, { passive: true });
+addEventListener('resize', closeTagPicker);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeTagPicker(); });
+
+function addSectionBar() {
+  return h('div', { class: 'add-section' }, h('button', {
+    onclick: () => {
+      const s = { id: uid(), name: 'New section', account: '', transfer: { amount: 0, freq: 'weekly' }, items: [], groups: [] };
+      S.data.sections.push(s); changed(); render();
+      document.querySelector(`[data-k="s-n-${s.id}"]`)?.select();
+    },
+  }, '+ Add section'));
+}
+
+function byTagCard() {
+  if (!S.data.tags.length) return null;
+  const totals = new Map([['', 0], ...S.data.tags.map((t) => [t.id, 0])]);
+  for (const s of S.data.sections) for (const it of s.items) {
+    const ids = (it.tags || []).filter((id) => id && totals.has(id));
+    for (const k of ids.length ? ids : ['']) totals.set(k, totals.get(k) + toYearly(it.amount, it.freq));
+  }
+  const multi = S.data.sections.some((s) => s.items.some((it) => (it.tags || []).length > 1));
+  const row = (name, color, y) => h('tr', { class: color ? 'tagged' : '', style: color ? { '--tag': color } : null },
+    h('td', { class: 'tagcell' }), h('td', {}, name), ...periodCells(y));
+  return h('section', { class: 'card', id: 'card-tags' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Spending by tag'),
+      multi ? h('span', { class: 'muted small' }, 'Items with several tags count under each, so these can add up to more than total spending.') : null),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', { class: 'tagcell' }), h('th', {}, 'Tag'), PERIOD_LABELS.map((p) => h('th', { class: 'num' }, p)))),
+      h('tbody', {},
+        S.data.tags.map((t) => row(t.name, t.color, totals.get(t.id))),
+        row('Untagged', null, totals.get(''))))));
+}
+
+// ---------------------------------------------------------------- settings
+
+function openSettings() {
+  renderSettings();
+  $('settings').showModal();
+}
+
+function renderSettings() {
+  const d = S.data;
+  const msg = (id) => h('p', { class: 'small', id, role: 'status' });
+  const say = (id, text, kind = '') => { const el = $(id); if (el) { el.textContent = text; el.className = 'small ' + kind; } };
+  const pw = (ac, extra = {}) => h('input', { type: 'password', autocomplete: ac, ...extra });
+
+  // --- people
+  const people = h('div', { class: 'people' }, S.users.map((u) => h('div', { class: 'person' },
+    h('span', {}, u.name, u.id === S.me.id ? h('span', { class: 'muted small' }, ' (you)') : null),
+    h('span', { class: 'muted small' }, 'added ' + new Date(u.createdAt).toLocaleDateString('en-AU', { dateStyle: 'medium' })),
+    u.id === S.me.id ? null : h('button', {
+      class: 'icon', title: 'Remove', 'aria-label': `Remove ${u.name}`,
+      onclick: async () => {
+        if (!confirm(`Remove ${u.name}? They will no longer be able to sign in.`)) return;
+        try {
+          const r = await api('DELETE', `/users/${u.id}`);
+          S.users = await decryptUsers(r.users);
+          renderSettings();
+        } catch (ex) { say('people-msg', errorText(ex), 'error'); }
+      },
+    }, '✕'))));
+  const addName = h('input', { type: 'text', autocomplete: 'off', maxlength: '40' });
+  const addPw = pw('new-password');
+  const addPw2 = pw('new-password');
+  const addPerson = async (e) => {
+    e.preventDefault();
+    const btn = e.submitter;
+    const name = addName.value.trim();
+    if (!name) return say('people-msg', 'Enter their name.', 'error');
+    const problem = passwordProblem(addPw.value, addPw2.value);
+    if (problem) return say('people-msg', problem, 'error');
+    btn.disabled = true;
+    say('people-msg', 'Adding…');
+    try {
+      const { cred } = await makeCredential(name, addPw.value, S.dek);
+      const r = await api('POST', '/users', cred);
+      S.users = await decryptUsers(r.users);
+      renderSettings();
+      say('people-msg', `${name} can now sign in. Ask them to change their password in Settings.`, 'ok');
+    } catch (ex) {
+      say('people-msg', errorText(ex), 'error');
+    } finally { btn.disabled = false; }
+  };
+
+  // --- my sign-in
+  const meName = h('input', { type: 'text', autocomplete: 'username', value: myName(), maxlength: '40' });
+  const pwCur = pw('current-password');
+  const pwNew = pw('new-password', { placeholder: 'Leave blank to keep your password' });
+  const pwNew2 = pw('new-password');
+  const changeMe = async (e) => {
+    e.preventDefault();
+    const btn = e.submitter;
+    const name = meName.value.trim();
+    if (!name) return say('pw-msg', 'Enter your name.', 'error');
+    const keep = !pwNew.value && !pwNew2.value;
+    if (!keep) {
+      const problem = passwordProblem(pwNew.value, pwNew2.value);
+      if (problem) return say('pw-msg', problem, 'error');
+    }
+    btn.disabled = true;
+    say('pw-msg', 'Checking…');
+    try {
+      const cur = await deriveKeys(pwCur.value, S.me.salt, S.me.iterations);
+      if (cur.auth !== S.auth) throw new Error('Current password is wrong.');
+      const { cred, auth } = await makeCredential(name, keep ? pwCur.value : pwNew.value, S.dek);
+      const r = await api('PUT', '/users/me', cred);
+      S.auth = auth;
+      S.me = { ...S.me, salt: cred.salt, iterations: ITERATIONS, wrap: cred.wrap };
+      S.users = await decryptUsers(r.users);
+      render();
+      renderSettings();
+      say('pw-msg', keep ? 'Saved.' : 'Password changed. Backups you downloaded before still open with the old password.', 'ok');
+    } catch (ex) {
+      say('pw-msg', errorText(ex), 'error');
+    } finally { btn.disabled = false; }
+  };
+
+  // --- history
+  const historyBox = h('div', { class: 'history-list' });
+  const loadHistory = async () => {
+    historyBox.replaceChildren(h('p', { class: 'muted small' }, 'Loading…'));
+    try {
+      const { history } = await api('GET', '/history');
+      historyBox.replaceChildren(history.length
+        ? h('ul', {}, history.map((x) => h('li', {},
+          h('span', {}, fmtDateTime(x.updatedAt)), h('span', { class: 'muted small' }, ` v${x.version}`),
+          h('button', {
+            class: 'link', onclick: async () => {
+              try {
+                const v = await api('GET', `/history/${encodeURIComponent(x.file)}`);
+                const data = migrateData(await decryptJSON(S.dek, v));
+                if (!confirm(`Go back to the version saved ${fmtDateTime(x.updatedAt)}? (You can undo this.)`)) return;
+                applyWholeData(data);
+                say('history-msg', 'Restored. Use Undo if that was the wrong one.', 'ok');
+              } catch (ex) { say('history-msg', errorText(ex), 'error'); }
+            },
+          }, 'Restore'))))
+        : h('p', { class: 'muted small' }, 'No earlier versions yet.'));
+    } catch (ex) {
+      historyBox.replaceChildren(h('p', { class: 'small error' }, errorText(ex)));
+    }
+  };
+
+  // --- tags
+  const tagRows = d.tags.map((t, idx) => h('div', { class: 'tag-row' },
+    h('input', { type: 'color', value: t.color, 'aria-label': 'Colour', onchange: (e) => { t.color = e.target.value; changed(); render(); } }),
+    h('input', { type: 'text', value: t.name, 'aria-label': 'Tag name', onchange: (e) => { t.name = e.target.value.trim() || 'Tag'; changed(); render(); } }),
+    h('button', {
+      class: 'icon', title: 'Delete tag', 'aria-label': 'Delete tag',
+      onclick: () => {
+        d.tags.splice(idx, 1);
+        for (const s of d.sections) for (const it of s.items) it.tags = (it.tags || []).filter((x) => x !== t.id);
+        changed(); render(); renderSettings();
+      },
+    }, '✕')));
+
+  // --- backup / restore / import / export
+  const restoreFile = h('input', { type: 'file', accept: '.json,application/json' });
+  const restorePw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Password the backup was made with' });
+  const paste = h('textarea', { rows: '5', spellcheck: 'false', placeholder: 'Paste spreadsheet cells here' });
+
+  const backup = async () => {
+    const enc = await encryptJSON(S.dek, S.data);
+    download(`financevault-backup-${today()}.json`,
+      JSON.stringify({ app: 'financevault', format: 2, salt: S.me.salt, iterations: S.me.iterations, wrap: S.me.wrap, ...enc }), 'application/json');
+  };
+
+  const restore = async () => {
+    try {
+      const file = restoreFile.files[0];
+      if (!file) return say('restore-msg', 'Choose a backup file first.', 'error');
+      const b = JSON.parse(await file.text());
+      if (!b.iv || !b.ct) throw new Error('That is not a FinanceVault backup.');
+      say('restore-msg', 'Decrypting…');
+      const data = migrateData(await openBackup(b, restorePw.value));
+      if (!Array.isArray(data.sections)) throw new Error('Backup contents are not valid.');
+      if (!confirm('Replace all current data with this backup? (You can undo this.)')) return say('restore-msg', '');
+      applyWholeData(data);
+      say('restore-msg', 'Restored. Use Undo to go back.', 'ok');
+    } catch (ex) {
+      say('restore-msg', errorText(ex), 'error');
+    }
+  };
+
+  const importPaste = () => {
+    try {
+      const data = importSheet(paste.value);
+      if (!confirm(`Replace all current data with ${data.sections.length} imported sections? (You can undo this.)`)) return;
+      data.settings = d.settings;
+      applyWholeData(data);
+      say('import-msg', 'Imported.', 'ok');
+    } catch (ex) {
+      say('import-msg', ex.message, 'error');
+    }
+  };
+
+  $('settings-body').replaceChildren(
+    h('fieldset', {}, h('legend', {}, 'People'),
+      h('p', { class: 'small muted' }, 'Everyone signs in with their own name and password. All passwords open the same encrypted data.'),
+      people,
+      h('form', { onsubmit: addPerson, class: 'stack top-gap' },
+        h('strong', { class: 'small' }, 'Add a person'),
+        h('label', {}, 'Name', addName),
+        h('label', {}, 'Their password', addPw),
+        h('label', {}, 'Confirm their password', addPw2),
+        h('button', { type: 'submit' }, 'Add person')),
+      msg('people-msg')),
+
+    h('fieldset', {}, h('legend', {}, 'Your sign-in'),
+      h('form', { onsubmit: changeMe, class: 'stack' },
+        h('label', {}, 'Name', meName),
+        h('label', {}, 'Current password', pwCur),
+        h('label', {}, 'New password', pwNew),
+        h('label', {}, 'Confirm new password', pwNew2),
+        h('button', { type: 'submit' }, 'Save'),
+        msg('pw-msg'))),
+
+    h('fieldset', {}, h('legend', {}, 'History'),
+      h('p', { class: 'small muted' }, 'The server keeps the last versions (encrypted). Restoring one is a normal change, so it can be undone.'),
+      h('button', { onclick: loadHistory }, 'Show earlier versions'),
+      historyBox,
+      msg('history-msg')),
+
+    h('fieldset', {}, h('legend', {}, 'Auto-lock'),
+      h('label', { class: 'inline' }, 'Lock after',
+        h('input', {
+          type: 'number', min: '1', max: '240', class: 'narrow', value: d.settings.idleMinutes,
+          onchange: (e) => { d.settings.idleMinutes = Math.min(240, Math.max(1, parseInt(e.target.value, 10) || 10)); e.target.value = d.settings.idleMinutes; changed(); },
+        }), 'minutes of inactivity')),
+
+    h('fieldset', {}, h('legend', {}, 'Tags'),
+      tagRows,
+      h('button', {
+        class: 'link',
+        onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },
+      }, '+ Add tag')),
+
+    h('fieldset', {}, h('legend', {}, 'Backup'),
+      h('p', { class: 'small muted' }, 'A downloaded backup is encrypted and opens with your password at the time you made it.'),
+      h('button', { onclick: backup }, 'Download encrypted backup'),
+      h('div', { class: 'stack top-gap' },
+        h('label', {}, 'Restore from a backup file (also accepts files from the server\'s backups folder)', restoreFile),
+        restorePw,
+        h('button', { onclick: restore }, 'Restore'),
+        msg('restore-msg'))),
+
+    h('fieldset', {}, h('legend', {}, 'Import from spreadsheet'),
+      h('p', { class: 'small muted' }, 'Copy cells from Excel or Google Sheets and paste here. This replaces all current data.'),
+      paste,
+      h('button', { onclick: importPaste }, 'Import and replace'),
+      msg('import-msg')),
+
+    h('fieldset', {}, h('legend', {}, 'Export'),
+      h('button', { onclick: exportCsv }, 'Export CSV (unencrypted)')));
+}
+
+function applyWholeData(data) {
+  reconcile(S.data, data);
+  changed();
+  render();
+}
+
+/** Decrypt a backup file: a downloaded backup, a server backup (any person's password), or the old format. */
+async function openBackup(b, password) {
+  if (b.wrap) {
+    const { kek } = await deriveKeys(password, b.salt, b.iterations);
+    return decryptJSON(await unwrapDataKey(kek, b.wrap), b);
+  }
+  if (Array.isArray(b.users)) {
+    for (const u of b.users) {
+      try {
+        const { kek } = await deriveKeys(password, u.salt, u.iterations);
+        return await decryptJSON(await unwrapDataKey(kek, u.wrap), b);
+      } catch { /* try the next person */ }
+    }
+    throw Object.assign(new Error('Could not decrypt. Wrong password?'), { name: 'OperationError' });
+  }
+  const { kek } = await deriveKeys(password, b.salt, b.iterations); // old single-password format
+  return decryptJSON(kek, b);
+}
+
+function exportCsv() {
+  if (!confirm('The CSV file is NOT encrypted. Anyone who gets the file can read it. Continue?')) return;
+  const safe = (v) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // stop spreadsheet formula injection
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const NUMERIC = new Set([8, 10, 11, 12, 13]);
+  const lines = [['Section', 'Account', 'Group', 'Item', 'Provider', 'Next due', 'Tag', 'Notes', 'Amount', 'Frequency', 'Week', 'Month', 'Quarter', 'Year']];
+  for (const s of S.data.sections) for (const it of s.items) {
+    const p = periods(toYearly(it.amount, it.freq)).map((n) => n.toFixed(2));
+    const next = nextOccurrence(it.nextDue, it.freq);
+    lines.push([s.name, s.account, s.groups.find((g) => g.id === it.group)?.name || '', it.name, it.provider,
+      next ? isoDate(next) : '', (it.tags || []).map((id) => tagById(id)?.name).filter(Boolean).join('; '), it.notes || '', Number(it.amount || 0).toFixed(2), FREQ[it.freq].label, ...p]);
+  }
+  for (const i of S.data.income) {
+    const p = periods(toYearly(i.amount, i.freq)).map((n) => n.toFixed(2));
+    lines.push(['Income', '', '', i.name, '', '', '', '', Number(i.amount || 0).toFixed(2), FREQ[i.freq].label, ...p]);
+  }
+  download('financevault-export.csv', lines.map((r) => r.map((c, idx) => (NUMERIC.has(idx) && r !== lines[0] ? c : safe(c))).join(',')).join('\r\n'), 'text/csv');
+}
+
+boot();

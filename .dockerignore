@@ -1,0 +1,6 @@
+.git
+data
+*.md
+docker-compose.yml
+unraid
+.github

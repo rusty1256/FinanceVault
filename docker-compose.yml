@@ -1,0 +1,24 @@
+services:
+  financevault:
+    build: .
+    image: financevault:latest
+    container_name: financevault
+    restart: unless-stopped
+    user: "99:100"            # Unraid nobody:users
+    ports:
+      - "8443:8443"
+    environment:
+      TLS: self-signed        # self-signed | custom | off (off = behind an HTTPS reverse proxy)
+      TLS_SAN: "IP:192.168.1.10"   # your Unraid IP / hostname, e.g. "IP:192.168.1.10,DNS:tower.local"
+      KEEP_BACKUPS: "30"
+      # MIRROR_DIR: /mirror      # encrypted copy on every save, for off-server backup
+      # TRUST_PROXY: "true"   # set when behind a reverse proxy so rate limiting sees real client IPs
+    volumes:
+      - /mnt/user/appdata/financevault:/data
+      # - /mnt/user/cloudsync/financevault:/mirror
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
