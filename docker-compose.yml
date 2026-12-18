@@ -9,7 +9,7 @@ services:
       - "8443:8443"
     environment:
       TLS: self-signed        # self-signed | custom | off (off = behind an HTTPS reverse proxy)
-      TLS_SAN: "IP:192.168.1.10"   # your Unraid IP / hostname, e.g. "IP:192.168.1.10,DNS:tower.local"
+      TLS_SAN: "192.168.1.10"   # your Unraid IP / hostname, e.g. "192.168.1.10,tower.local"
       KEEP_BACKUPS: "30"
       # MIRROR_DIR: /mirror      # encrypted copy on every save, for off-server backup
       # TRUST_PROXY: "true"   # set when behind a reverse proxy so rate limiting sees real client IPs

@@ -42,7 +42,7 @@ Removing a person stops them signing in. Anyone who still has an old backup file
    ```sh
    cp /mnt/user/appdata/financevault-src/unraid/my-FinanceVault.xml /boot/config/plugins/dockerMan/templates-user/
    ```
-4. In **Docker → Add Container**, pick **FinanceVault**, set `TLS_SAN` (e.g. `IP:192.168.1.10`) and click **Apply**.
+4. In **Docker → Add Container**, pick **FinanceVault**, set `TLS_SAN` to your server's IP (e.g. `192.168.1.10`) and click **Apply**.
 5. Copy the **setup code** from the container log, open `https://<unraid-ip>:8443`, and create your login. Paste your spreadsheet cells into the Import box if you like.
 6. Settings → People → add your partner with a starting password, and ask them to change it under *Your sign-in*.
 
@@ -77,7 +77,7 @@ Never port-forward this to the internet.
 | Variable | Default | Meaning |
 |---|---|---|
 | `TLS` | `self-signed` | `self-signed`, `custom` (use `TLS_CERT`/`TLS_KEY`), or `off` (only behind an HTTPS reverse proxy) |
-| `TLS_SAN` | — | Extra names for the self-signed cert, e.g. `IP:192.168.1.10,DNS:tower.local` |
+| `TLS_SAN` | — | Extra names for the self-signed cert, e.g. `192.168.1.10,tower.local`. Changing it makes a new cert on the next start |
 | `TLS_CERT` / `TLS_KEY` | `/data/tls/*.pem` | Paths for `custom` |
 | `TRUST_PROXY` | `false` | `true` behind a reverse proxy, so rate limiting sees real client IPs |
 | `KEEP_BACKUPS` | `30` | Versions kept in `/data/backups` |
