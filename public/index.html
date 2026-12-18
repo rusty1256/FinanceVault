@@ -61,6 +61,18 @@
           <p class="muted small">Select the cells in Excel or Google Sheets, copy, and paste them here. Sections, items, providers, due dates and amounts are imported.</p>
           <textarea id="setup-paste" rows="6" spellcheck="false" placeholder="Paste spreadsheet cells here"></textarea>
         </details>
+        <details id="setup-restore">
+          <summary>Restore from a backup file (optional)</summary>
+          <p class="muted small">Use a backup you downloaded from Settings, or a <code>vault.json</code> / file from the
+            server's <code>backups</code> folder. It is decrypted here in the browser, then saved under the name and password above.
+            Other people need to be added again afterwards.</p>
+          <label>Backup file
+            <input id="setup-file" type="file" accept=".json,application/json">
+          </label>
+          <label>Password the backup was made with <span class="muted small">(leave blank if it's the same as above)</span>
+            <input id="setup-file-pw" type="password" autocomplete="off">
+          </label>
+        </details>
         <button type="submit" class="primary">Create encrypted vault</button>
         <p class="error" id="setup-err" role="alert"></p>
       </form>

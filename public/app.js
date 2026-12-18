@@ -152,16 +152,31 @@ $('screen-setup').addEventListener('submit', async (e) => {
   if (!name) return (err.textContent = 'Enter your name.');
   const problem = passwordProblem(pw, $('setup-pw2').value);
   if (problem) return (err.textContent = problem);
+  const paste = $('setup-paste').value.trim();
+  const file = $('setup-file').files[0];
+  if (paste && file) return (err.textContent = 'Choose either a spreadsheet paste or a backup file, not both.');
   let data;
   try {
-    const paste = $('setup-paste').value.trim();
     data = paste ? importSheet(paste) : blankData();
   } catch (ex) {
     return (err.textContent = 'Import failed: ' + ex.message);
   }
   btn.disabled = true;
-  err.textContent = 'Encrypting…';
   try {
+    if (file) {
+      err.textContent = 'Decrypting backup…';
+      let b;
+      try { b = JSON.parse(await file.text()); } catch { b = null; }
+      if (!b?.iv || !b?.ct) throw new Error('That is not a FinanceVault backup file.');
+      try {
+        data = migrateData(await openBackup(b, $('setup-file-pw').value || pw));
+      } catch (ex) {
+        if (ex.name === 'OperationError') throw new Error('Could not open the backup. Check the backup password.');
+        throw ex;
+      }
+      if (!Array.isArray(data.sections)) throw new Error('Backup contents are not valid.');
+    }
+    err.textContent = 'Encrypting…';
     const dek = await newDataKey();
     const { cred } = await makeCredential(name, pw, dek);
     const enc = await encryptJSON(dek, data);
