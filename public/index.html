@@ -35,6 +35,7 @@
           <input id="unlock-pw" type="password" autocomplete="current-password" required>
         </label>
         <button type="submit" class="primary">Unlock</button>
+        <p class="ok small" id="unlock-info" role="status"></p>
         <p class="muted small" id="unlock-note" hidden>This vault uses the old single password. Sign in with your name and that password and it will be upgraded to per-person passwords.</p>
         <p class="error" id="unlock-err" role="alert"></p>
       </form>
@@ -46,33 +47,36 @@
         <label>Setup code <span class="muted small">(printed in the container log)</span>
           <input id="setup-code" type="text" required autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
         </label>
-        <label>Your name <span class="muted small">(used to sign in; each person gets their own password)</span>
-          <input id="setup-name" type="text" autocomplete="username" required maxlength="40">
-        </label>
-        <label>Password <span class="muted small">(at least 12 characters; a passphrase is best)</span>
-          <input id="setup-pw" type="password" autocomplete="new-password" required minlength="12">
-        </label>
-        <div class="meter"><div id="setup-meter"></div></div>
-        <label>Confirm password
-          <input id="setup-pw2" type="password" autocomplete="new-password" required minlength="12">
-        </label>
-        <details>
-          <summary>Import from your spreadsheet (optional)</summary>
-          <p class="muted small">Select the cells in Excel or Google Sheets, copy, and paste them here. Sections, items, providers, due dates and amounts are imported.</p>
-          <textarea id="setup-paste" rows="6" spellcheck="false" placeholder="Paste spreadsheet cells here"></textarea>
-        </details>
         <details id="setup-restore">
-          <summary>Restore from a backup file (optional)</summary>
-          <p class="muted small">Use a backup you downloaded from Settings, or a <code>vault.json</code> / file from the
-            server's <code>backups</code> folder. It is decrypted here in the browser, then saved under the name and password above.
-            Other people need to be added again afterwards.</p>
+          <summary>Restore from a backup file instead</summary>
+          <p class="muted small">Pick a <code>vault.json</code> or a file from the server's <code>backups</code> folder and it is put back
+            exactly as it was: everyone signs in with their existing name and password, so you only need the setup code.
+            A backup downloaded from Settings also works, but then you choose a name and password below.</p>
           <label>Backup file
             <input id="setup-file" type="file" accept=".json,application/json">
           </label>
-          <label>Backup's old password <span class="muted small">(only needed if you chose a different password above; leave empty to use the same one)</span>
+          <p class="muted small" id="setup-file-info"></p>
+        </details>
+        <div id="setup-new">
+          <label>Your name <span class="muted small">(used to sign in; each person gets their own password)</span>
+            <input id="setup-name" type="text" autocomplete="username" required maxlength="40">
+          </label>
+          <label>Password <span class="muted small">(at least 12 characters; a passphrase is best)</span>
+            <input id="setup-pw" type="password" autocomplete="new-password" required minlength="12">
+          </label>
+          <div class="meter"><div id="setup-meter"></div></div>
+          <label>Confirm password
+            <input id="setup-pw2" type="password" autocomplete="new-password" required minlength="12">
+          </label>
+          <label id="setup-file-pw-row" hidden>Backup's old password <span class="muted small">(only needed if it differs from the new password; leave empty to use the same one)</span>
             <input id="setup-file-pw" type="password" autocomplete="off">
           </label>
-        </details>
+          <details id="setup-sheet">
+            <summary>Import from your spreadsheet (optional)</summary>
+            <p class="muted small">Select the cells in Excel or Google Sheets, copy, and paste them here. Sections, items, providers, due dates and amounts are imported.</p>
+            <textarea id="setup-paste" rows="6" spellcheck="false" placeholder="Paste spreadsheet cells here"></textarea>
+          </details>
+        </div>
         <button type="submit" class="primary">Create encrypted vault</button>
         <p class="error" id="setup-err" role="alert"></p>
       </form>

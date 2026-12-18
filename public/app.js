@@ -143,33 +143,82 @@ $('setup-pw').addEventListener('input', (e) => {
   bar.className = bits < 50 ? 'weak' : bits < 75 ? 'ok' : 'strong';
 });
 
+// A chosen backup file: 'full' (a server vault file, restored as-is with everyone's sign-ins)
+// or 'download' (a backup downloaded from Settings, which needs a new name and password).
+let setupBackup = null;
+
+$('setup-file').addEventListener('change', async () => {
+  const file = $('setup-file').files[0];
+  const info = $('setup-file-info');
+  setupBackup = null;
+  info.textContent = '';
+  $('setup-err').textContent = '';
+  if (file) {
+    let b = null;
+    try { b = JSON.parse(await file.text()); } catch { /* not JSON */ }
+    if (!b?.iv || !b?.ct) {
+      info.textContent = 'That is not a FinanceVault backup file.';
+    } else if (Array.isArray(b.users) || (b.format === 1 && b.authHash)) {
+      setupBackup = { kind: 'full', b };
+      const when = b.updatedAt ? ` saved ${fmtDateTime(b.updatedAt)}` : '';
+      info.textContent = Array.isArray(b.users)
+        ? `Full vault file${when}, ${b.users.length} ${b.users.length === 1 ? 'person' : 'people'}. Everyone signs in with their existing name and password.`
+        : `Vault file in the old single-password format${when}. Sign in with that password afterwards and it will be upgraded.`;
+    } else {
+      setupBackup = { kind: 'download', b };
+      info.textContent = 'Downloaded backup. Choose your name and a password below; enter the backup\'s old password if it is different.';
+    }
+  }
+  const full = setupBackup?.kind === 'full';
+  $('setup-new').hidden = full;
+  for (const id of ['setup-name', 'setup-pw', 'setup-pw2']) $(id).disabled = full;
+  $('setup-file-pw-row').hidden = setupBackup?.kind !== 'download';
+  $('setup-sheet').hidden = !!setupBackup;
+  $('screen-setup').querySelector('button[type=submit]').textContent = full ? 'Restore vault' : 'Create encrypted vault';
+});
+
 $('screen-setup').addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('setup-err');
   const btn = e.target.querySelector('button[type=submit]');
+  if ($('setup-file').files[0] && !setupBackup) return (err.textContent = 'That is not a FinanceVault backup file.');
+
+  if (setupBackup?.kind === 'full') {
+    btn.disabled = true;
+    err.textContent = 'Restoring…';
+    try {
+      await api('POST', '/restore', { code: $('setup-code').value, vault: setupBackup.b }, null);
+      e.target.reset();
+      $('setup-file').dispatchEvent(new Event('change'));
+      err.textContent = '';
+      $('unlock-info').textContent = 'Vault restored. Sign in with your usual name and password.';
+      await boot();
+    } catch (ex) {
+      err.textContent = ex.status === 403 ? 'Wrong setup code. Check the container log.' : errorText(ex);
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
   const name = $('setup-name').value.trim();
   const pw = $('setup-pw').value;
   if (!name) return (err.textContent = 'Enter your name.');
   const problem = passwordProblem(pw, $('setup-pw2').value);
   if (problem) return (err.textContent = problem);
-  const paste = $('setup-paste').value.trim();
-  const file = $('setup-file').files[0];
-  if (paste && file) return (err.textContent = 'Choose either a spreadsheet paste or a backup file, not both.');
   let data;
   try {
+    const paste = setupBackup ? '' : $('setup-paste').value.trim();
     data = paste ? importSheet(paste) : blankData();
   } catch (ex) {
     return (err.textContent = 'Import failed: ' + ex.message);
   }
   btn.disabled = true;
   try {
-    if (file) {
+    if (setupBackup) {
       err.textContent = 'Decrypting backup…';
-      let b;
-      try { b = JSON.parse(await file.text()); } catch { b = null; }
-      if (!b?.iv || !b?.ct) throw new Error('That is not a FinanceVault backup file.');
       try {
-        data = migrateData(await openBackup(b, $('setup-file-pw').value || pw));
+        data = migrateData(await openBackup(setupBackup.b, $('setup-file-pw').value || pw));
       } catch (ex) {
         if (ex.name === 'OperationError') throw new Error('Could not open the backup. Check the backup password.');
         throw ex;

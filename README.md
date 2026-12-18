@@ -44,6 +44,7 @@ Removing a person stops them signing in. Anyone who still has an old backup file
    ```
 4. In **Docker → Add Container**, pick **FinanceVault**, set `TLS_SAN` to your server's IP (e.g. `192.168.1.10`) and click **Apply**.
 5. Copy the **setup code** from the container log, open `https://<unraid-ip>:8443`, and create your login. Paste your spreadsheet cells into the Import box if you like.
+   - **Moving from another server?** Choose *Restore from a backup file instead* and pick its `vault.json` (or a file from its `backups` folder). Only the setup code is needed: everyone keeps their existing name and password. A backup downloaded from Settings also works, but then you pick a name and password for it.
 6. Settings → People → add your partner with a starting password, and ask them to change it under *Your sign-in*.
 
 To update: rebuild (step 2), then click **Apply** on the container again.

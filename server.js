@@ -28,6 +28,7 @@ const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 8 * 1024 * 1024;
+const MAX_USERS = 10;
 const DEFAULT_ITERATIONS = 600000;
 
 const STATIC = {
@@ -169,6 +170,34 @@ function parseUser(body) {
   return { userKey: body.userKey, salt: body.salt, iterations: body.iterations, authHash: hashAuth(auth), wrap, name };
 }
 
+const isHex = (v, len) => typeof v === 'string' && v.length === len && /^[0-9a-f]+$/.test(v);
+const isStamp = (v) => typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v));
+const validVersion = (n) => Number.isInteger(n) && n >= 1 && n < 1e12;
+
+/** Validates a whole vault file for restore and rebuilds it from known fields only. */
+function parseVaultFile(v) {
+  if (!v || typeof v !== 'object') return null;
+  const data = sealed(v, MAX_BODY);
+  if (!data || !validVersion(v.version)) return null;
+  const updatedAt = isStamp(v.updatedAt) ? v.updatedAt : now();
+  if (v.format === 1) {
+    if (!b64(v.salt, 16, 64) || !validIterations(v.iterations) || !isHex(v.authHash, 64)) return null;
+    return { format: 1, salt: v.salt, iterations: v.iterations, authHash: v.authHash, version: v.version, ...data, updatedAt };
+  }
+  if (v.format !== 2 || !isHex(v.pepper, 64) || !Array.isArray(v.users) || v.users.length < 1 || v.users.length > MAX_USERS) return null;
+  const users = [];
+  for (const u of v.users) {
+    const wrap = u && sealed(u.wrap, 128);
+    const name = u && sealed(u.name, 1024);
+    if (!wrap || !name || !isHex(u.id, 16) || !isUserKey(u.userKey) || !b64(u.salt, 16, 64)
+      || !validIterations(u.iterations) || !isHex(u.authHash, 64)) return null;
+    users.push({ id: u.id, userKey: u.userKey, salt: u.salt, iterations: u.iterations, authHash: u.authHash,
+      wrap, name, createdAt: isStamp(u.createdAt) ? u.createdAt : now() });
+  }
+  if (new Set(users.map((u) => u.id)).size !== users.length || new Set(users.map((u) => u.userKey)).size !== users.length) return null;
+  return { format: 2, pepper: v.pepper, version: v.version, ...data, updatedAt, users };
+}
+
 /** Returns the user record (or {legacy:true}) for a valid bearer token, else null. */
 function authenticate(req) {
   if (!vault) return null;
@@ -274,6 +303,26 @@ async function api(req, res, url) {
     return send(res, 200, { version: 1 });
   }
 
+  if (route === '/api/restore' && method === 'POST') {
+    // Install a whole vault file (vault.json or a file from backups/) as-is, keeping everyone's sign-ins.
+    if (vault) return send(res, 409, { error: 'Already set up' });
+    const wait = lockRemaining(ip);
+    if (wait) return send(res, 429, { error: 'Too many attempts', retryAfter: Math.ceil(wait / 1000) });
+    const body = await readJson(req);
+    const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const want = setupCode.replace(/-/g, '');
+    if (code.length !== want.length || !crypto.timingSafeEqual(Buffer.from(code), Buffer.from(want))) {
+      recordFailure(ip);
+      return send(res, 403, { error: 'Wrong setup code' });
+    }
+    const next = parseVaultFile(body.vault);
+    if (!next) return send(res, 400, { error: 'That file is not a complete FinanceVault vault file' });
+    persist(next);
+    setupCode = null;
+    console.log(`[setup] vault restored from file (version ${next.version}${next.format === 2 ? `, ${next.users.length} people` : ', old format'})`);
+    return send(res, 200, { version: next.version, format: next.format });
+  }
+
   // ---- authenticated ----
   if (!vault) return send(res, 409, { error: 'Not set up' });
   const wait = lockRemaining(ip);
@@ -330,7 +379,7 @@ async function api(req, res, url) {
     const user = parseUser(await readJson(req));
     if (!user) return send(res, 400, { error: 'Invalid payload' });
     if (vault.users.some((u) => u.userKey === user.userKey)) return send(res, 409, { error: 'That name is already used' });
-    if (vault.users.length >= 10) return send(res, 400, { error: 'Too many people' });
+    if (vault.users.length >= MAX_USERS) return send(res, 400, { error: 'Too many people' });
     persist({ ...vault, users: [...vault.users, { id: newId(), ...user, createdAt: now() }] });
     console.log('[auth] person added');
     return send(res, 200, { users: publicUsers() });
