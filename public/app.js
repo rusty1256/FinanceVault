@@ -495,7 +495,11 @@ const periodCells = (yearly, cls = '') =>
   periods(yearly).map((n, i) => h('td', { class: `num ${PERIOD_CLS[i]} ${cls}${n < 0 ? ' neg' : ''}`, 'data-label': PERIOD_LABELS[i] }, money(n)));
 
 const tagById = (id) => S.data.tags.find((t) => t.id === id);
-const sectionYearly = (s) => s.items.reduce((sum, i) => sum + toYearly(i.amount, i.freq), 0);
+/** The tag (if any) that leaves this item out of the totals. */
+const excludedBy = (it) => (it.tags || []).map(tagById).find((t) => t?.exclude);
+/** Yearly amount the item adds to totals: 0 when one of its tags leaves it out. */
+const countedYearly = (it) => (excludedBy(it) ? 0 : toYearly(it.amount, it.freq));
+const sectionYearly = (s) => s.items.reduce((sum, i) => sum + countedYearly(i), 0);
 const incomeYearly = () => S.data.income.reduce((sum, i) => sum + toYearly(i.amount, i.freq), 0);
 const spendYearly = () => S.data.sections.reduce((sum, s) => sum + sectionYearly(s), 0);
 
@@ -577,7 +581,8 @@ function upcomingCard() {
 function tagLegend() {
   if (!S.data.tags.length) return null;
   return h('div', { class: 'legend' }, S.data.tags.map((t) =>
-    h('span', { class: 'chip', style: { '--tag': t.color } }, h('i'), t.name)));
+    h('span', { class: 'chip' + (t.exclude ? ' excl' : ''), style: { '--tag': t.color }, title: t.exclude ? 'Items with this tag are left out of the totals' : null },
+      h('i'), t.name, t.exclude ? h('span', { class: 'muted' }, ' · not in totals') : null)));
 }
 
 function offsetCard() {
@@ -710,8 +715,9 @@ function sectionCard(s, sIdx) {
     const pc = priceChange(it);
     const st = it.fixed ? null : statsFor(it);
     const open = S.open.has(it.id);
+    const excl = excludedBy(it);
     const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
-    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : ''), style: tag ? { '--tag': tag.color } : null },
+    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : '') + (excl ? ' excluded' : ''), title: excl ? `Not counted in totals (tag "${excl.name}")` : null, style: tag ? { '--tag': tag.color } : null },
       h('td', { class: 'tagcell c-tag' }, tagButton(it, tags)),
       h('td', { class: 'c-name' }, textIn(`it-n-${it.id}`, it.name, (v) => (it.name = v), { placeholder: 'Item', class: 'item-in', 'aria-label': 'Item' })),
       h('td', { class: 'c-prov' }, textIn(`it-p-${it.id}`, it.provider, (v) => (it.provider = v), { placeholder: 'Provider', class: 'prov-in', 'aria-label': 'Provider' })),
@@ -760,7 +766,7 @@ function sectionCard(s, sIdx) {
   const ungrouped = s.items.filter((it) => !groupOf(it));
   const groupBlocks = groups.map((g, gIdx) => {
     const items = s.items.filter((it) => it.group === g.id);
-    const gy = items.reduce((sum, it) => sum + toYearly(it.amount, it.freq), 0);
+    const gy = items.reduce((sum, it) => sum + countedYearly(it), 0);
     const moveGroup = (d) => { const j = gIdx + d; if (j < 0 || j >= groups.length) return; [groups[gIdx], groups[j]] = [groups[j], groups[gIdx]]; changed(); render(); };
     return [
       h('tr', { class: 'group-head' },
@@ -896,7 +902,7 @@ function spendCard() {
   const logged = new Set(list.map((e) => e.item).filter(Boolean));
   const autos = [];
   for (const s of S.data.sections) for (const it of s.items) {
-    const v = logged.has(it.id) ? 0 : fixedMonthly(it, key);
+    const v = logged.has(it.id) || excludedBy(it) ? 0 : fixedMonthly(it, key);
     if (v > 0) { autos.push({ s, it, v }); add(s, it, v); }
   }
   const autoIds = new Set(autos.map((a) => a.it.id));
@@ -914,7 +920,7 @@ function spendCard() {
       bar(spent, budget)));
     if (b) for (const [ik, v] of b.items) {
       const it = ik ? s.items.find((x) => x.id === ik) : null;
-      const ib = it ? toYearly(it.amount, it.freq) / 12 : 0;
+      const ib = it ? countedYearly(it) / 12 : 0;
       const infrequent = it && ['quarterly', 'halfyearly', 'yearly'].includes(it.freq);
       const auto = it && autoIds.has(it.id);
       rows.push(h('div', { class: 'sp-row sub' },
@@ -1254,6 +1260,8 @@ function renderSettings() {
   const tagRows = d.tags.map((t, idx) => h('div', { class: 'tag-row' },
     h('input', { type: 'color', value: t.color, 'aria-label': 'Colour', onchange: (e) => { t.color = e.target.value; changed(); render(); } }),
     h('input', { type: 'text', value: t.name, 'aria-label': 'Tag name', onchange: (e) => { t.name = e.target.value.trim() || 'Tag'; changed(); render(); } }),
+    h('label', { class: 'tag-excl', title: 'Items with this tag still show in their section, but are not added to any totals or budgets.' },
+      h('input', { type: 'checkbox', checked: t.exclude, onchange: (e) => { t.exclude = e.target.checked; changed(); render(); } }), 'Leave out of totals'),
     h('button', {
       class: 'icon', title: 'Delete tag', 'aria-label': 'Delete tag',
       onclick: () => {

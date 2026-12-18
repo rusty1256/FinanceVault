@@ -42,6 +42,7 @@ export const newItem = (group = '') =>
 export function migrateData(d) {
   d.settings ??= { idleMinutes: 10 };
   d.tags ??= [];
+  for (const t of d.tags) t.exclude = Boolean(t.exclude); // tag that leaves its items out of the totals
   d.income ??= [];
   d.sections ??= [];
   // Logged actual spending: { id, date: 'YYYY-MM-DD', section, item, amount, note, by }

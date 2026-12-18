@@ -349,3 +349,8 @@ button.danger { color: var(--neg); border-color: color-mix(in srgb, var(--neg) 5
 .auto-tag { margin-left: 6px; font-size: 12px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
 .entries.autos summary { cursor: pointer; margin-top: 8px; }
 .entry.auto { display: grid; grid-template-columns: 6.5em 1fr auto; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--line); color: var(--muted); }
+
+/* Items whose tag leaves them out of the totals */
+tr.item.excluded td.num { opacity: .45; text-decoration: line-through; }
+.chip.excl { border-style: dashed; }
+.tag-excl { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 14px; color: var(--muted); cursor: pointer; }

@@ -8,6 +8,7 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **Spending log.** Tap **+** (bottom right, handy on a phone) to record what a bill actually came to or what a shop cost. The Spending card compares each month with the budget, per section and item, and each item's details list its logged amounts.
 - **Actual vs budget.** Once you log an item, its row shows the average actually spent per billing period over the last 12 months, with ▲ red when running over the budget, ▼ green when under, or ● within 3%. The item's details offer **Use as budget** to replace a guesstimate with the real average.
 - **Fixed or variable.** Tick **Fixed** under an item's frequency and its monthly amount counts in Spending automatically every month from then on. Leave it unticked for bills that vary and log what they actually cost. Logging against a fixed item replaces the automatic amount for that month.
+- **Tags that skip totals.** In Settings, tick **Leave out of totals** on a tag. Items with that tag still show in their section (struck through), but are not added to any totals, budgets or automatic Spending.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
 - **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
