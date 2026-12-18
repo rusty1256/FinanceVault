@@ -1,8 +1,10 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>FinanceVault</Name>
-  <Repository>financevault:latest</Repository>
-  <!-- If you publish via GitHub Actions, change to ghcr.io/YOUR-GITHUB-NAME/financevault:latest -->
+  <Repository>ghcr.io/rusty1256/financevault:latest</Repository>
+  <Registry>https://github.com/rusty1256/FinanceVault/pkgs/container/financevault</Registry>
+  <Project>https://github.com/rusty1256/FinanceVault</Project>
+  <TemplateURL>https://raw.githubusercontent.com/rusty1256/FinanceVault/main/unraid/my-FinanceVault.xml</TemplateURL>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
