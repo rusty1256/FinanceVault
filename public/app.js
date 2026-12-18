@@ -3,7 +3,7 @@ import {
 } from './crypto.js';
 import {
   FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
-  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile,
+  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD,
 } from './model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -708,6 +708,7 @@ function sectionCard(s, sIdx) {
     };
     const next = nextOccurrence(it.nextDue, it.freq);
     const pc = priceChange(it);
+    const st = statsFor(it);
     const open = S.open.has(it.id);
     const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
     return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : ''), style: tag ? { '--tag': tag.color } : null },
@@ -724,7 +725,8 @@ function sectionCard(s, sIdx) {
         pc ? h('span', {
           class: 'delta ' + (pc.pct > 0 ? 'up' : 'down'),
           title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}`,
-        }, `${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}%`) : null)),
+        }, `${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}%`) : null),
+        st ? h('div', { class: 'actual', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short}`, trendBadge(st)) : null),
       h('td', { class: 'c-freq' }, freqIn(`it-f-${it.id}`, it.freq, (v) => setFreq(it, v))),
       ...periodCells(toYearly(it.amount, it.freq)),
       hasGroups ? h('td', { class: 'c-grp' }, h('select', {
@@ -826,6 +828,20 @@ function sectionCard(s, sIdx) {
 // ------------------------------------------------------- spending log
 
 const amt = (e) => Number(e.amount) || 0;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const statsFor = (it) => actualStats(S.data.entries, it);
+function trendText(st) {
+  return `Actual average ${money(st.avg)} per ${PERIOD_WORD[st.per]} over ${plural(st.n, PERIOD_WORD[st.per])} `
+    + (st.budget > 0 ? `vs budget ${money(st.budget)}` : '(no budget set)') + ' · last 12 months';
+}
+/** ▲ red = running over budget, ▼ green = under, ● = within 3%. */
+function trendBadge(st) {
+  if (!st || st.pct == null) return null;
+  const flat = Math.abs(st.pct) < 3;
+  const dir = flat ? 'flat' : st.pct > 0 ? 'up' : 'down';
+  return h('span', { class: 'trend ' + dir, title: trendText(st) },
+    flat ? '● on budget' : `${st.pct > 0 ? '▲' : '▼'} ${Math.abs(st.pct).toFixed(0)}%`);
+}
 function itemLoc(id) {
   if (!id) return null;
   for (const s of S.data.sections) { const it = s.items.find((x) => x.id === id); if (it) return { s, it }; }
@@ -890,7 +906,8 @@ function spendCard() {
       rows.push(h('div', { class: 'sp-row sub' },
         h('div', { class: 'sp-line' }, h('span', {}, it ? itemLabel(s, it) : 'Other'),
           h('span', { class: 'sp-fig' }, money(v), it ? h('span', { class: 'muted' },
-            !ib ? ' · no budget' : infrequent ? ` · bill ${money(it.amount)} ${FREQ[it.freq].label.toLowerCase()}` : ` of ${money(ib)}`) : null))));
+            !ib ? ' · no budget' : infrequent ? ` · bill ${money(it.amount)} ${FREQ[it.freq].label.toLowerCase()}` : ` of ${money(ib)}`) : null,
+            it ? trendBadge(statsFor(it)) : null))));
     }
   }
   const orphan = bySec.get('');
@@ -920,6 +937,17 @@ function loggedList(it) {
   const list = S.data.entries.filter((e) => e.item === it.id).sort((a, b) => b.date.localeCompare(a.date));
   return h('div', { class: 'history logged' },
     h('div', { class: 'label' }, 'Logged spending'),
+    (() => {
+      const st = statsFor(it);
+      if (!st) return null;
+      const target = amountFromAverage(st.avg, st.per, it.freq);
+      return h('div', { class: 'avg-line' },
+        h('span', {}, `Average ${money(st.avg)} per ${PERIOD_WORD[st.per]} (${plural(st.n, PERIOD_WORD[st.per])})`), ' ', trendBadge(st),
+        Math.abs(target - (Number(it.amount) || 0)) >= 0.01 ? h('button', {
+          class: 'link', title: `Set the budget to ${money(target)} ${FREQ[it.freq].label.toLowerCase()}`,
+          onclick: () => { setAmount(it, target); changed(); render(); },
+        }, `Use as budget (${money(target)} ${FREQ[it.freq].label.toLowerCase()})`) : null);
+    })(),
     list.length ? h('div', { class: 'entries' }, list.slice(0, 12).map((e) => entryRow(e, { showItem: false }))) : h('p', { class: 'muted small' }, 'Nothing logged yet.'),
     list.length > 12 ? h('p', { class: 'muted small' }, `and ${list.length - 12} earlier`) : null,
     h('button', { class: 'link', onclick: () => openLog({ item: it.id }) }, '+ Log spending for this'));

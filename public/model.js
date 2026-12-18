@@ -321,3 +321,48 @@ export function importSheet(text) {
   if (!data.sections.length) throw new Error('No sections found. Paste the cells including the header rows (with "Week", "Monthly"...).');
   return migrateData(data);
 }
+
+// ------------------------------------------------------- actual vs budget
+
+// Logged amounts are totalled per billing period of the item (a daily-priced
+// item like internet is usually paid monthly, so it is compared per month).
+const BUCKET = { daily: 'monthly', weekly: 'weekly', fortnightly: 'fortnightly', monthly: 'monthly', quarterly: 'quarterly', halfyearly: 'halfyearly', yearly: 'yearly' };
+export const PERIOD_WORD = { weekly: 'week', fortnightly: 'fortnight', monthly: 'month', quarterly: 'quarter', halfyearly: 'half-year', yearly: 'year' };
+
+function bucketKey(iso, per) {
+  const y = +iso.slice(0, 4), m = +iso.slice(5, 7), d = +iso.slice(8, 10);
+  if (per === 'weekly' || per === 'fortnightly') {
+    const week = Math.floor((Date.UTC(y, m - 1, d) / 864e5 + 3) / 7); // weeks start on Monday
+    return per === 'weekly' ? 'w' + week : 'f' + Math.floor(week / 2);
+  }
+  if (per === 'monthly') return iso.slice(0, 7);
+  if (per === 'quarterly') return `${y}q${Math.floor((m - 1) / 3)}`;
+  if (per === 'halfyearly') return `${y}h${m > 6 ? 1 : 0}`;
+  return String(y);
+}
+
+/**
+ * How an item's logged spending compares with its budget over the last 12 months:
+ * { per, n (periods with entries), avg (per period), budget (per period), pct (+ over / - under), latest }
+ * or null when nothing is logged.
+ */
+export function actualStats(entries, it, todayIso = today()) {
+  const from = isoDate(new Date(+todayIso.slice(0, 4) - 1, +todayIso.slice(5, 7) - 1, +todayIso.slice(8, 10) + 1));
+  const list = entries.filter((e) => e.item === it.id && e.date >= from && e.date <= todayIso);
+  if (!list.length) return null;
+  const per = BUCKET[it.freq] || 'monthly';
+  const sums = new Map();
+  for (const e of list) { const k = bucketKey(e.date, per); sums.set(k, (sums.get(k) || 0) + (Number(e.amount) || 0)); }
+  const vals = [...sums.values()];
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const budget = toYearly(it.amount, it.freq) / FREQ[per].per;
+  const latestDate = list.reduce((a, e) => (e.date > a ? e.date : a), '');
+  return {
+    per, n: vals.length, avg, budget,
+    pct: budget > 0 ? ((avg - budget) / budget) * 100 : null,
+    latest: { key: bucketKey(latestDate, per), total: sums.get(bucketKey(latestDate, per)) },
+  };
+}
+
+/** The item's amount (in its own frequency) that matches an average per period. */
+export const amountFromAverage = (avg, per, freq) => Math.round(((avg * FREQ[per].per) / FREQ[freq].per) * 100) / 100;
