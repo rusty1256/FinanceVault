@@ -289,10 +289,22 @@ async function signIn(name, pw) {
   enterApp();
 }
 
+// What to show after unlocking, chosen per device in Settings. #log in the address
+// (e.g. from a home-screen shortcut) always opens Log spending.
+const START_KEY = 'financevault:start';
+const START_OPTIONS = [
+  ['last', 'Where I left off'], ['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan'], ['log', 'Log spending'],
+];
+const startScreen = () => (START_OPTIONS.some(([k]) => k === localStorage.getItem(START_KEY)) ? localStorage.getItem(START_KEY) : 'last');
+
 function enterApp() {
   $('gate').hidden = true;
   $('app').hidden = false;
+  const start = location.hash === '#log' ? 'log' : startScreen();
+  if (start === 'log') tab = 'overview';
+  else if (start !== 'last') tab = start;
   render();
+  if (start === 'log') openLog();
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRemote(); });
@@ -1716,6 +1728,14 @@ function renderSettings() {
       h('button', { onclick: loadHistory }, 'Show earlier versions'),
       historyBox,
       msg('history-msg')),
+
+    h('fieldset', {}, h('legend', {}, 'Start screen (this device)'),
+      h('label', { class: 'stack' }, 'After unlocking, open',
+        h('select', {
+          id: 'start-screen', value: startScreen(),
+          onchange: (e) => localStorage.setItem(START_KEY, e.target.value),
+        }, START_OPTIONS.map(([k, label]) => h('option', { value: k }, label)))),
+      h('p', { class: 'small muted' }, 'Only changes this device, so a phone can go straight to logging spending.')),
 
     h('fieldset', {}, h('legend', {}, 'Auto-lock'),
       h('label', { class: 'inline' }, 'Lock after',
