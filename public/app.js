@@ -438,7 +438,7 @@ function updateUndoButtons() {
 }
 
 function onKey(e) {
-  if (!(e.ctrlKey || e.metaKey) || $('settings').open || $('logdlg').open) return;
+  if (!(e.ctrlKey || e.metaKey) || $('settings').open || $('logdlg').open || $('sheet').open) return;
   const k = e.key.toLowerCase();
   if (k !== 'z' && k !== 'y') return;
   // Let text fields undo their own typing; otherwise undo the last change.
@@ -461,10 +461,13 @@ function render({ keepTyping = false } = {}) {
   const a = document.activeElement;
   const focus = a?.dataset?.k ? { k: a.dataset.k, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
   const picker = S.tagPicker ? tagPickerEl() : null;
-  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' },
-    kpis(), spendCard(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
-    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()), picker,
-    h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+')].filter(Boolean));
+  const body = isPhone ? phoneContent() : [kpis(), spendCard(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
+    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()];
+  document.body.classList.toggle('phone', isPhone);
+  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' }, body), picker,
+    isPhone && tab === 'plan' ? null : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
+    isPhone ? tabBar() : null].filter(Boolean));
+  if (S.sheet && $('sheet').open) renderSheet();
   updateUndoButtons();
   positionTagPicker();
   if (focus) {
@@ -542,7 +545,9 @@ function topbar() {
     h('span', { class: 'muted small who' }, myName()),
     h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
     h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'),
-    h('button', { onclick: openSettings }, 'Settings'),
+    isPhone
+      ? h('button', { class: 'icon-btn', title: 'Settings', 'aria-label': 'Settings', onclick: openSettings }, '⚙')
+      : h('button', { onclick: openSettings }, 'Settings'),
     h('button', { class: 'primary', onclick: lock }, 'Lock'));
 }
 
@@ -847,6 +852,364 @@ function sectionCard(s, sIdx) {
           }, '+ Add group')))),
         groupBlocks,
         h('tr', { class: 'total' }, h('td', { class: 'tagcell' }), h('td', { colspan: 5, class: 'c-gname' }, 'Total'), ...periodCells(y), hasGroups ? h('td', { class: 'c-grp' }) : null, h('td', { class: 'c-act' }))))));
+}
+
+// ------------------------------------------------------------ phone layout
+//
+// On a phone the page becomes three tabs (Overview, Budget, Plan). The budget is a
+// list you read at a glance; tapping an item, group or section opens a sheet to edit it.
+
+const PHONE_MQ = matchMedia('(max-width: 760px)');
+let isPhone = PHONE_MQ.matches;
+PHONE_MQ.addEventListener('change', (e) => { isPhone = e.matches; if (S.data) render(); });
+const TAB_KEY = 'financevault:tab';
+const TABS = [['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan']];
+let tab = TABS.some(([k]) => k === localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'overview';
+function setTab(t) {
+  tab = t;
+  localStorage.setItem(TAB_KEY, t);
+  render();
+  scrollTo(0, 0);
+}
+
+function phoneContent() {
+  if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
+  if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
+  return [kpis(), spendCard(), upcomingCard()];
+}
+
+function tabBar() {
+  return h('nav', { class: 'tabbar', 'aria-label': 'Views' }, TABS.map(([k, label]) =>
+    h('button', { class: tab === k ? 'on' : '', 'aria-current': tab === k ? 'page' : null, onclick: () => setTab(k) }, label)));
+}
+
+const groupOfIn = (s, it) => (s.groups.some((g) => g.id === it.group) ? it.group : '');
+const dots = (parts) => parts.filter(Boolean).flatMap((p, i) => (i ? [' · ', p] : [p]));
+const perShort = (f) => ` /${FREQ[f].short}`;
+
+function itemLine(it) {
+  const tags = (it.tags || []).map(tagById).filter(Boolean);
+  const excl = excludedBy(it);
+  const next = nextOccurrence(it.nextDue, it.freq);
+  const days = next ? daysUntil(next) : null;
+  const amount = Number(it.amount) || 0;
+  const y = toYearly(amount, it.freq);
+  const st = it.fixed ? null : statsFor(it);
+  const due = next ? h('span', { class: days <= 7 ? 'soon' : '' }, days === 0 ? 'due today' : days === 1 ? 'due tomorrow' : `due ${fmtDay(next)}`) : null;
+  return h('button', {
+    class: 'pitem' + (tags.length ? ' tagged' : '') + (excl ? ' excluded' : '') + (isCancelled(it) ? ' cancelled' : ''),
+    style: tags[0] ? { '--tag': tags[0].color } : null,
+    title: excl ? `${excl.cancel ? 'Cancelled: not' : 'Not'} counted in totals (tag "${excl.name}")` : null,
+    onclick: () => openSheet(itemSheet(it.id)),
+  },
+  h('span', { class: 'pi-main' },
+    h('span', { class: 'pi-name' }, it.name || 'Untitled', tags.map((t) => h('i', { class: 'dot', style: { '--tag': t.color }, title: t.name }))),
+    h('span', { class: 'pi-sub' }, dots([it.provider, due, it.fixed ? 'fixed' : null]))),
+  h('span', { class: 'pi-fig' },
+    h('span', { class: 'pi-amt' }, amount ? money(amount) : '–', amount ? h('span', { class: 'muted' }, perShort(it.freq)) : null),
+    h('span', { class: 'pi-sub' }, it.freq !== 'monthly' && y ? `${money(y / 12)} /mo` : null, trendBadge(st))));
+}
+
+function sectionPhone(s) {
+  const folded = isCollapsed(s.id);
+  const hidden = s.items.filter((it) => !shown(it)).length;
+  const y = sectionYearly(s);
+  const ungrouped = s.items.filter((it) => !groupOfIn(s, it) && shown(it));
+  const total = (label, yr) => h('span', { class: 'p-sum' }, label, h('strong', {}, money(yr / 12)), h('span', { class: 'muted' }, ' /mo'));
+  return h('section', { class: 'card psec' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
+    h('div', { class: 'card-head psec-head' },
+      h('button', { class: 'p-toggle', 'aria-expanded': String(!folded), onclick: () => { setCollapsed(s.id, !folded); render(); } },
+        h('span', { class: 'chev', 'aria-hidden': 'true' }, folded ? '▸' : '▾'),
+        h('span', { class: 'p-name' }, s.name || 'Untitled', s.account ? h('span', { class: 'acct' }, s.account) : null),
+        total('', y)),
+      h('button', { class: 'icon more', 'aria-label': `Edit section ${s.name}`, onclick: () => openSheet(sectionSheet(s.id)) }, '⋯')),
+    folded ? null : h('div', { class: 'plist' },
+      ungrouped.map(itemLine),
+      s.groups.map((g) => {
+        const items = s.items.filter((it) => it.group === g.id && shown(it));
+        const gf = isCollapsed(g.id);
+        return h('div', { class: 'pgroup' + (gf ? ' collapsed' : '') },
+          h('div', { class: 'pgroup-head' },
+            h('button', { class: 'p-toggle', 'aria-expanded': String(!gf), onclick: () => { setCollapsed(g.id, !gf); render(); } },
+              h('span', { class: 'chev', 'aria-hidden': 'true' }, gf ? '▸' : '▾'),
+              h('span', { class: 'p-name' }, g.name, h('span', { class: 'muted small' }, ` · ${plural(items.length, 'item')}`)),
+              total('', items.reduce((t, it) => t + countedYearly(it), 0))),
+            h('button', { class: 'icon more', 'aria-label': `Edit group ${g.name}`, onclick: () => openSheet(groupSheet(s.id, g.id)) }, '⋯')),
+          gf ? null : [items.map(itemLine),
+            h('button', { class: 'link p-add', onclick: () => phoneAddItem(s.id, g.id) }, `+ Add to ${g.name}`)]);
+      }),
+      h('div', { class: 'p-add-row' },
+        h('button', { class: 'link', onclick: () => phoneAddItem(s.id, '') }, '+ Add item'),
+        hidden ? h('span', { class: 'muted small' }, `${hidden} cancelled hidden`) : null)));
+}
+
+function phoneAddItem(sectionId, groupId) {
+  const s = S.data.sections.find((x) => x.id === sectionId);
+  if (!s) return;
+  const it = newItem(groupId);
+  let at = -1;
+  s.items.forEach((x, i) => { if (groupOfIn(s, x) === groupId) at = i; });
+  s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
+  if (groupId) setCollapsed(groupId, false);
+  setCollapsed(s.id, false);
+  changed(); render();
+  openSheet(itemSheet(it.id), () => {
+    // Closed without filling anything in: drop the empty item again.
+    const loc = itemLoc(it.id);
+    if (loc && !loc.it.name && !(Number(loc.it.amount) > 0) && !loc.it.provider && !loc.it.notes) {
+      loc.s.items.splice(loc.s.items.indexOf(loc.it), 1); changed(); render();
+    }
+  });
+  $('sheet-body').querySelector('input')?.focus();
+}
+
+// ----- sheets: a bottom panel for editing one thing on a phone
+
+function openSheet(sheet, onClose = null) {
+  S.sheet = sheet;
+  S.sheetClose = onClose;
+  renderSheet();
+  if (!$('sheet').open) $('sheet').showModal();
+}
+function renderSheet() {
+  const sh = S.sheet;
+  const body = sh?.build();
+  if (!body) { if ($('sheet').open) $('sheet').close(); return; }
+  $('sheet-title').textContent = sh.title();
+  $('sheet-body').replaceChildren(body);
+}
+$('sheet').addEventListener('close', () => {
+  const fn = S.sheetClose;
+  S.sheet = null; S.sheetClose = null;
+  fn?.();
+});
+
+const field = (label, input, hint) => h('label', { class: 'f' }, h('span', { class: 'f-label' }, label), input, hint ? h('span', { class: 'muted small' }, hint) : null);
+const sheetIn = (k, value, set, attrs = {}) => h('input', { type: 'text', ...attrs, dataset: { k }, value: value ?? '', onchange: commit(set) });
+
+function itemSheet(id) {
+  return {
+    title: () => { const l = itemLoc(id); return l ? (l.it.name || 'New item') : 'Item'; },
+    build: () => {
+      const loc = itemLoc(id);
+      if (!loc) return null;
+      const { s, it } = loc;
+      const next = nextOccurrence(it.nextDue, it.freq);
+      const pc = priceChange(it);
+      const y = toYearly(it.amount, it.freq);
+      const excl = excludedBy(it);
+      const siblings = s.items.filter((x) => groupOfIn(s, x) === groupOfIn(s, it));
+      const pos = siblings.indexOf(it);
+      const move = (d) => {
+        const other = siblings[pos + d];
+        if (!other) return;
+        const a = s.items.indexOf(it), b = s.items.indexOf(other);
+        [s.items[a], s.items[b]] = [s.items[b], s.items[a]]; changed(); render();
+      };
+      return h('div', { class: 'sheet-form' },
+        field('Item', sheetIn(`ed-n-${id}`, it.name, (v) => (it.name = v), { placeholder: 'e.g. Electricity', autocomplete: 'off' })),
+        field('Provider', sheetIn(`ed-p-${id}`, it.provider, (v) => (it.provider = v), { placeholder: 'e.g. OVO', autocomplete: 'off' })),
+        h('div', { class: 'f-row' },
+          field('Amount', amountIn(`ed-a-${id}`, it.amount, (v) => setAmount(it, v))),
+          field('Every', freqIn(`ed-f-${id}`, it.freq, (v) => setFreq(it, v)))),
+        h('p', { class: 'muted small f-calc' },
+          y ? dots([`${money(y / 52)} /wk`, `${money(y / 12)} /mo`, `${money(y)} /yr`]) : 'No amount yet',
+          pc ? h('span', { class: 'delta ' + (pc.pct > 0 ? 'up' : 'down') }, `  ${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}% since ${pc.last.date}`) : null,
+          excl ? h('span', {}, ` · not in totals (${excl.name})`) : null),
+        h('label', { class: 'check' },
+          h('input', {
+            type: 'checkbox', checked: it.fixed,
+            onchange: (e) => { it.fixed = e.target.checked; it.fixedSince = it.fixed ? (it.fixedSince || today().slice(0, 7)) : ''; changed(); render(); },
+          }),
+          h('span', {}, h('strong', {}, 'Fixed price'), h('br'), h('span', { class: 'muted small' }, 'Counted in Spending automatically each month. Leave unticked for bills that vary, and log what they cost.'))),
+        field('Next due', h('input', {
+          type: 'date', dataset: { k: `ed-d-${id}` }, value: next ? isoDate(next) : '',
+          onchange: commit((v) => (it.nextDue = v)),
+        }), 'Rolls forward by the frequency once it passes.'),
+        s.groups.length ? field('Group', h('select', {
+          dataset: { k: `ed-g-${id}` }, value: groupOfIn(s, it),
+          onchange: commit((v) => {
+            s.items.splice(s.items.indexOf(it), 1);
+            it.group = v;
+            let at = -1;
+            s.items.forEach((x, i) => { if (groupOfIn(s, x) === v) at = i; });
+            s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
+          }),
+        }, h('option', { value: '' }, 'No group'), s.groups.map((g) => h('option', { value: g.id }, g.name)))) : null,
+        S.data.tags.length ? h('div', { class: 'f' }, h('span', { class: 'f-label' }, 'Tags'),
+          h('div', { class: 'tag-toggles' }, S.data.tags.map((t) => {
+            const on = (it.tags || []).includes(t.id);
+            return h('button', {
+              type: 'button', class: 'chip toggle' + (on ? ' on' : ''), style: { '--tag': t.color }, 'aria-pressed': String(on),
+              onclick: () => {
+                const set = new Set(it.tags || []);
+                if (on) set.delete(t.id); else set.add(t.id);
+                it.tags = S.data.tags.map((x) => x.id).filter((x) => set.has(x));
+                changed(); render();
+              },
+            }, h('i'), t.name);
+          }))) : null,
+        field('Notes', h('textarea', {
+          rows: '3', dataset: { k: `ed-notes-${id}` }, value: it.notes || '',
+          placeholder: 'Policy number, reference, phone number, renewal notes…', onchange: commit((v) => (it.notes = v)),
+        })),
+        loggedList(it),
+        it.history?.length ? h('div', { class: 'history' },
+          h('div', { class: 'label' }, 'Price history'),
+          h('ul', {}, [...it.history].reverse().map((p) => h('li', {},
+            `Until ${new Date(p.date).toLocaleDateString('en-AU', { dateStyle: 'medium' })}: ${money(p.amount)} ${FREQ[p.freq].label.toLowerCase()}`)))) : null,
+        h('div', { class: 'sheet-actions' },
+          h('button', { type: 'button', disabled: pos <= 0, onclick: () => move(-1) }, '↑ Move up'),
+          h('button', { type: 'button', disabled: pos >= siblings.length - 1, onclick: () => move(1) }, '↓ Move down'),
+          h('button', {
+            type: 'button', class: 'danger',
+            onclick: () => {
+              if (it.name && !confirm(`Remove "${it.name}"?`)) return;
+              s.items.splice(s.items.indexOf(it), 1); changed(); render();
+            },
+          }, 'Remove')),
+        h('button', { type: 'button', class: 'primary sheet-done', onclick: () => $('sheet').close() }, 'Done'));
+    },
+  };
+}
+
+function sectionSheet(id) {
+  return {
+    title: () => 'Section',
+    build: () => {
+      const secs = S.data.sections;
+      const i = secs.findIndex((x) => x.id === id);
+      if (i < 0) return null;
+      const s = secs[i];
+      const move = (d) => { const j = i + d; if (j < 0 || j >= secs.length) return; [secs[i], secs[j]] = [secs[j], secs[i]]; changed(); render(); };
+      return h('div', { class: 'sheet-form' },
+        field('Name', sheetIn(`ed-s-n-${id}`, s.name, (v) => (s.name = v.trim() || 'Untitled'))),
+        field('Account', sheetIn(`ed-s-a-${id}`, s.account, (v) => (s.account = v.trim()), { placeholder: 'e.g. Joint, K, A' }), 'Which account this is paid from. Used on the Plan tab.'),
+        h('p', { class: 'muted small' }, `${plural(s.items.length, 'item')} · ${money(sectionYearly(s) / 12)} /mo`),
+        h('div', { class: 'sheet-actions' },
+          h('button', { type: 'button', onclick: () => {
+            const g = { id: uid(), name: 'New group' };
+            s.groups.push(g); setCollapsed(s.id, false); changed(); render();
+            openSheet(groupSheet(s.id, g.id));
+            $('sheet-body').querySelector('input')?.select();
+          } }, '+ Add group'),
+          h('button', { type: 'button', disabled: i === 0, onclick: () => move(-1) }, '↑ Move up'),
+          h('button', { type: 'button', disabled: i === secs.length - 1, onclick: () => move(1) }, '↓ Move down'),
+          h('button', {
+            type: 'button', class: 'danger',
+            onclick: () => { if (confirm(`Delete the "${s.name}" section and its ${s.items.length} items?`)) { secs.splice(i, 1); changed(); render(); } },
+          }, 'Delete section')),
+        h('button', { type: 'button', class: 'primary sheet-done', onclick: () => $('sheet').close() }, 'Done'));
+    },
+  };
+}
+
+function groupSheet(sectionId, groupId) {
+  return {
+    title: () => 'Group',
+    build: () => {
+      const s = S.data.sections.find((x) => x.id === sectionId);
+      const groups = s?.groups || [];
+      const i = groups.findIndex((g) => g.id === groupId);
+      if (i < 0) return null;
+      const g = groups[i];
+      const items = s.items.filter((it) => it.group === g.id);
+      const move = (d) => { const j = i + d; if (j < 0 || j >= groups.length) return; [groups[i], groups[j]] = [groups[j], groups[i]]; changed(); render(); };
+      return h('div', { class: 'sheet-form' },
+        field('Group name', sheetIn(`ed-g-n-${groupId}`, g.name, (v) => (g.name = v.trim() || 'Group')), `In ${s.name}. Group related items, e.g. everything for one car.`),
+        h('div', { class: 'sheet-actions' },
+          h('button', { type: 'button', disabled: i === 0, onclick: () => move(-1) }, '↑ Move up'),
+          h('button', { type: 'button', disabled: i === groups.length - 1, onclick: () => move(1) }, '↓ Move down'),
+          h('button', {
+            type: 'button', class: 'danger',
+            onclick: () => {
+              if (items.length && !confirm(`Delete the "${g.name}" group? Its ${items.length} items will be kept, without a group.`)) return;
+              for (const it of items) it.group = '';
+              groups.splice(i, 1); changed(); render();
+            },
+          }, 'Delete group')),
+        h('button', { type: 'button', class: 'primary sheet-done', onclick: () => $('sheet').close() }, 'Done'));
+    },
+  };
+}
+
+// ----- Plan tab: the Offset, account and tag tables as lists that fit a phone
+
+const wkMo = (y) => h('span', { class: 'p-fig' }, h('strong', {}, money(y / 52)), h('span', { class: 'muted' }, ' /wk'), h('br'), h('span', { class: 'muted small' }, `${money(y / 12)} /mo`));
+
+function offsetPhone() {
+  const req = spendYearly();
+  const inc = incomeYearly();
+  return h('section', { class: 'card', id: 'card-offset' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Offset'), h('span', { class: 'muted small' }, 'What each section needs, and what you transfer for it')),
+    h('div', { class: 'plist' },
+      S.data.sections.map((s) => {
+        const y = sectionYearly(s);
+        const t = s.transfer;
+        const diff = (toYearly(t.amount, t.freq) - y) / FREQ[t.freq].per;
+        return h('div', { class: 'prow' },
+          h('div', { class: 'p-line' }, h('span', { class: 'p-name' }, s.name, s.account ? h('span', { class: 'acct' }, s.account) : null), wkMo(y)),
+          h('div', { class: 'p-edit' },
+            h('span', { class: 'muted small' }, 'Transfer'),
+            amountIn(`tr-a-${s.id}`, t.amount, (v) => (t.amount = v)),
+            freqIn(`tr-f-${s.id}`, t.freq, (v) => (t.freq = v)),
+            t.amount ? h('span', { class: 'small ' + (diff < -0.005 ? 'neg' : 'pos') }, `${diff >= 0 ? '+' : ''}${money(diff)}${perShort(t.freq)}`) : null));
+      }),
+      h('div', { class: 'prow total' }, h('div', { class: 'p-line' }, h('strong', {}, 'Needed'), wkMo(req))),
+      h('div', { class: 'p-label' }, 'Income'),
+      S.data.income.map((i, idx) => h('div', { class: 'prow' },
+        h('div', { class: 'p-edit' },
+          textIn(`in-n-${i.id}`, i.name, (v) => (i.name = v), { placeholder: 'Name', class: 'grow' }),
+          h('button', { class: 'icon', 'aria-label': 'Remove income', onclick: () => { if (!i.name || confirm(`Remove "${i.name}"?`)) { S.data.income.splice(idx, 1); changed(); render(); } } }, '✕')),
+        h('div', { class: 'p-edit' },
+          amountIn(`in-a-${i.id}`, i.amount, (v) => (i.amount = v)),
+          freqIn(`in-f-${i.id}`, i.freq, (v) => (i.freq = v)),
+          h('span', { class: 'muted small' }, `${money(toYearly(i.amount, i.freq) / 12)} /mo`)))),
+      h('button', { class: 'link p-add', onclick: () => { S.data.income.push({ id: uid(), name: '', amount: 0, freq: 'weekly' }); changed(); render(); } }, '+ Add income'),
+      h('div', { class: 'prow total' }, h('div', { class: 'p-line' }, h('strong', {}, 'Net'),
+        h('span', { class: inc - req < 0 ? 'neg' : 'pos' }, wkMo(inc - req))))));
+}
+
+function accountsPhone() {
+  const accts = new Map();
+  for (const s of S.data.sections) {
+    const key = s.account || '';
+    const a = accts.get(key) || { req: 0, transfer: 0, sections: [] };
+    a.req += sectionYearly(s);
+    a.transfer += toYearly(s.transfer.amount, s.transfer.freq);
+    a.sections.push(s.name);
+    accts.set(key, a);
+  }
+  return h('section', { class: 'card', id: 'card-accounts' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'By account')),
+    h('div', { class: 'plist' }, [...accts.entries()].map(([name, a]) => {
+      const diff = (a.transfer - a.req) / 52;
+      return h('div', { class: 'prow' },
+        h('div', { class: 'p-line' },
+          h('span', { class: 'p-name' }, name ? h('strong', {}, name) : h('span', { class: 'muted' }, 'No account set'), h('br'), h('span', { class: 'muted small' }, a.sections.join(', '))),
+          wkMo(a.req)),
+        a.transfer ? h('div', { class: 'p-line small' }, h('span', { class: 'muted' }, `Transferring ${money(a.transfer / 52)} /wk`),
+          h('span', { class: diff < -0.005 ? 'neg' : 'pos' }, `${diff >= 0 ? '+' : ''}${money(diff)} /wk`)) : null);
+    })));
+}
+
+function tagTotals() {
+  const totals = new Map([['', 0], ...S.data.tags.map((t) => [t.id, 0])]);
+  for (const s of S.data.sections) for (const it of s.items) {
+    const ids = (it.tags || []).filter((id) => id && totals.has(id));
+    for (const k of ids.length ? ids : ['']) totals.set(k, totals.get(k) + toYearly(it.amount, it.freq));
+  }
+  return totals;
+}
+
+function byTagPhone() {
+  if (!S.data.tags.length) return null;
+  const totals = tagTotals();
+  const row = (name, color, y) => h('div', { class: 'prow' + (color ? ' tagged' : ''), style: color ? { '--tag': color } : null },
+    h('div', { class: 'p-line' }, h('span', { class: 'p-name' }, color ? h('i', { class: 'dot' }) : null, name), wkMo(y)));
+  return h('section', { class: 'card', id: 'card-tags' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'By tag')),
+    h('div', { class: 'plist' }, S.data.tags.map((t) => row(t.name, t.color, totals.get(t.id))), row('Untagged', null, totals.get(''))));
 }
 
 // ------------------------------------------------------- spending log

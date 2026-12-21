@@ -10,6 +10,7 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **Fixed or variable.** Tick **Fixed** under an item's frequency and its monthly amount counts in Spending automatically every month from then on. Leave it unticked for bills that vary and log what they actually cost. Logging against a fixed item replaces the automatic amount for that month.
 - **Tags that skip totals.** In Settings, tick **Leave out of totals** on a tag. Items with that tag still show in their section (struck through), but are not added to any totals, budgets or automatic Spending.
 - **Cancelled items.** Tag an item **Cancelled** to keep its values and history but leave it out of every total and hide it. Tick **Show cancelled items** in Settings (per device) to see them again. Any tag can be made a cancelled tag in Settings.
+- **Phone layout.** On a phone the page splits into three tabs: **Overview** (totals, this month's spending, what's due), **Budget** (your items as an easy-to-read list) and **Plan** (offset transfers, accounts and tags). Tap an item, group or section to edit it.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
 - **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
