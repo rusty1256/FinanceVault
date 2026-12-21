@@ -1,5 +1,5 @@
 import {
-  ITERATIONS, deriveKeys, encryptJSON, decryptJSON, newDataKey, unwrapDataKey, makeCredential, userKeyFor,
+  ITERATIONS, deriveKeys, keysFromMaster, encryptJSON, decryptJSON, newDataKey, unwrapDataKey, makeCredential, userKeyFor,
 } from './crypto.js';
 import {
   FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
@@ -125,6 +125,140 @@ async function decryptUsers(list) {
 }
 const myName = () => S.users.find((u) => u.id === S.me.id)?.name || '';
 
+// ------------------------------------------------------- fingerprint unlock
+//
+// Only in the Android app, which provides window.FinanceVaultApp (bridge version 2+).
+// The app keeps { name, master, salt } encrypted by a key in the phone's secure
+// hardware that only works after a fingerprint or screen-lock check. `master` is the
+// PBKDF2 result, so unlocking this way skips the slow step and the password itself
+// is never stored.
+
+const APP = window.FinanceVaultApp;
+const bioCapable = typeof APP?.bioStatus === 'function';
+const BIO_ASKED_KEY = 'financevault:bioAsked';
+const MANUAL_LOCK_KEY = 'financevault:manualLock';
+const bioStatus = () => { try { return JSON.parse(APP.bioStatus()); } catch { return { available: false, saved: false }; } };
+const appWaiting = new Map();
+let appSeq = 0;
+window.FinanceVaultAppResult = (id, json) => {
+  const done = appWaiting.get(String(id));
+  appWaiting.delete(String(id));
+  let r = {};
+  try { r = JSON.parse(json); } catch { /* ignore */ }
+  done?.(r);
+};
+/** Ask the app to do something that needs the user (a fingerprint prompt). */
+const appCall = (method, ...args) => new Promise((resolve) => {
+  const id = String(++appSeq);
+  appWaiting.set(id, resolve);
+  APP[method](id, ...args);
+});
+
+function setupBioUnlock() {
+  if (!bioCapable) return;
+  const st = bioStatus();
+  const btn = $('unlock-bio');
+  btn.hidden = !st.saved;
+  if (!st.saved) return;
+  if (st.name && !$('unlock-name').value) $('unlock-name').value = st.name;
+  btn.onclick = () => bioUnlock();
+  // Ask straight away when the app opens, but not right after pressing Lock.
+  const manual = sessionStorage.getItem(MANUAL_LOCK_KEY);
+  sessionStorage.removeItem(MANUAL_LOCK_KEY);
+  if (manual) return;
+  if (document.visibilityState === 'visible') bioUnlock();
+  else document.addEventListener('visibilitychange', function once() {
+    if (document.visibilityState !== 'visible') return;
+    document.removeEventListener('visibilitychange', once);
+    if (!$('screen-unlock').hidden) bioUnlock();
+  });
+}
+
+let bioBusy = false;
+async function bioUnlock() {
+  if (bioBusy) return;
+  bioBusy = true;
+  const err = $('unlock-err');
+  err.textContent = '';
+  try {
+    const r = await appCall('bioUnlock');
+    if (!r.ok) {
+      if (r.invalidated) {
+        $('unlock-bio').hidden = true;
+        localStorage.removeItem(BIO_ASKED_KEY);
+        err.textContent = 'Fingerprint unlock was turned off because the fingerprints on this phone changed. Unlock with your password to turn it on again.';
+      } else if (r.error) {
+        err.textContent = r.error;
+      }
+      $('unlock-pw').focus();
+      return;
+    }
+    const saved = JSON.parse(r.data);
+    err.textContent = 'Unlocking…';
+    await signIn(saved.name, '', saved);
+  } catch (ex) {
+    if (ex.stale) {
+      APP.bioClear();
+      $('unlock-bio').hidden = true;
+      localStorage.removeItem(BIO_ASKED_KEY);
+      err.textContent = 'Your password has changed since fingerprint unlock was set up. Unlock with your password to turn it on again.';
+      $('unlock-pw').focus();
+    } else {
+      err.textContent = errorText(ex);
+    }
+  } finally {
+    bioBusy = false;
+  }
+}
+
+/** Save this sign-in behind the fingerprint. Resolves to an error message, or ''. */
+async function turnOnBio() {
+  const r = await appCall('bioSave', JSON.stringify(S.unlock));
+  if (r.ok) {
+    localStorage.setItem(BIO_ASKED_KEY, '1');
+    setStatus('Fingerprint unlock is on for this phone', 'ok');
+    return '';
+  }
+  return r.error || (r.cancelled ? '' : 'Could not turn on fingerprint unlock.');
+}
+
+/** After a password sign-in in the app, offer fingerprint unlock once. Returns true if shown. */
+function offerBio() {
+  if (!bioCapable || !S.unlock?.master || localStorage.getItem(BIO_ASKED_KEY)) return false;
+  const st = bioStatus();
+  if (!st.available || (st.saved && st.name === S.unlock.name)) return false;
+  const msg = h('p', { class: 'error' });
+  openSheet({
+    title: () => 'Unlock faster?',
+    build: () => h('div', { class: 'sheet-form' },
+      h('p', {}, 'Unlock FinanceVault on this phone with your fingerprint (or the phone\'s screen lock) instead of typing your password.'),
+      h('p', { class: 'muted small' }, 'Your password isn\'t stored. The phone keeps the key it unlocks, protected by its secure hardware. You can turn this off in Settings.'),
+      msg,
+      h('button', { type: 'button', class: 'primary sheet-done', onclick: async () => {
+        msg.textContent = '';
+        const e = await turnOnBio();
+        if (e) msg.textContent = e; else if (localStorage.getItem(BIO_ASKED_KEY)) $('sheet').close();
+      } }, 'Use fingerprint'),
+      h('button', { type: 'button', class: 'sheet-done', onclick: () => { localStorage.setItem(BIO_ASKED_KEY, '1'); $('sheet').close(); } }, 'Not now')),
+  });
+  return true;
+}
+
+function bioSettings() {
+  if (!bioCapable) return null;
+  const st = bioStatus();
+  const msg = h('p', { class: 'small' });
+  return h('fieldset', {}, h('legend', {}, 'Fingerprint unlock (this phone)'),
+    !st.available
+      ? h('p', { class: 'small muted' }, 'Set up a fingerprint or screen lock on this phone to use this. It needs Android 11 or newer.')
+      : st.saved
+        ? [h('p', { class: 'small' }, `On${st.name ? ` for ${st.name}` : ''}. The app asks for your fingerprint when it opens.`),
+          h('button', { onclick: () => { APP.bioClear(); localStorage.setItem(BIO_ASKED_KEY, '1'); renderSettings(); } }, 'Turn off')]
+        : [h('p', { class: 'small muted' }, 'Unlock with your fingerprint or the phone\'s screen lock instead of typing your password.'),
+          h('button', { onclick: async () => { msg.textContent = ''; const e = await turnOnBio(); if (e) msg.textContent = e; renderSettings(); } }, 'Turn on')],
+    msg);
+}
+
 // ------------------------------------------------------------------ gate
 
 function showScreen(id) {
@@ -139,6 +273,7 @@ async function boot() {
     const meta = await api('GET', '/meta?u=' + '0'.repeat(64));
     $('unlock-note').hidden = !meta.legacy;
     showScreen(meta.initialized ? 'screen-unlock' : 'screen-setup');
+    if (meta.initialized) setupBioUnlock();
   } catch (e) {
     $('screen-loading').textContent = 'Could not reach the server: ' + errorText(e);
   }
@@ -264,10 +399,13 @@ $('screen-unlock').addEventListener('submit', async (e) => {
   }
 });
 
-async function signIn(name, pw) {
+/** Sign in with a password, or with `saved` ({ master, salt }) from fingerprint unlock. */
+async function signIn(name, pw, saved = null) {
   if (!name.trim()) throw new Error('Enter your name.');
   const meta = await api('GET', '/meta?u=' + await userKeyFor(name));
-  const { kek, auth } = await deriveKeys(pw, meta.salt, meta.iterations);
+  if (saved && (meta.legacy || saved.salt !== meta.salt)) throw Object.assign(new Error('stale'), { stale: true });
+  const keys = saved ? await keysFromMaster(saved.master) : await deriveKeys(pw, meta.salt, meta.iterations);
+  const { kek, auth } = keys;
   if (meta.legacy) {
     // One-time upgrade from the single-password format.
     const old = await api('GET', '/vault', null, auth);
@@ -277,8 +415,16 @@ async function signIn(name, pw) {
     await api('POST', '/migrate', { user: cred, ...(await encryptJSON(dek, data)) }, auth);
     return signIn(name, pw);
   }
-  const v = await api('GET', '/vault', null, auth);
+  let v;
+  try {
+    v = await api('GET', '/vault', null, auth);
+  } catch (e) {
+    if (saved && e.status === 401) throw Object.assign(new Error('stale'), { stale: true });
+    throw e;
+  }
   S.dek = await unwrapDataKey(kek, v.me.wrap);
+  // Kept in memory (like the data key) so this phone can turn on fingerprint unlock.
+  S.unlock = { name: name.trim(), master: saved ? saved.master : keys.master, salt: meta.salt };
   S.auth = auth;
   S.me = v.me;
   S.users = await decryptUsers(v.users);
@@ -304,7 +450,7 @@ function enterApp() {
   if (start === 'log') tab = 'overview';
   else if (start !== 'last') tab = start;
   render();
-  if (start === 'log') openLog();
+  if (!offerBio() && start === 'log') openLog();
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRemote(); });
@@ -560,7 +706,7 @@ function topbar() {
     isPhone
       ? h('button', { class: 'icon-btn', title: 'Settings', 'aria-label': 'Settings', onclick: openSettings }, '⚙')
       : h('button', { onclick: openSettings }, 'Settings'),
-    h('button', { class: 'primary', onclick: lock }, 'Lock'));
+    h('button', { class: 'primary', onclick: () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); } }, 'Lock'));
 }
 
 function kpis() {
@@ -1753,6 +1899,8 @@ function renderSettings() {
         class: 'link',
         onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },
       }, '+ Add tag')),
+
+    bioSettings(),
 
     // Only inside the Android app, which provides window.FinanceVaultApp.
     window.FinanceVaultApp?.openConnectionSettings ? h('fieldset', {}, h('legend', {}, 'App connection'),

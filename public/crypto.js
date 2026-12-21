@@ -40,6 +40,15 @@ export async function deriveKeys(password, saltB64, iterations) {
   const pw = await crypto.subtle.importKey('raw', te.encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
   const master = await crypto.subtle.deriveBits(
     { name: 'PBKDF2', salt: b64d(saltB64), iterations, hash: 'SHA-256' }, pw, 256);
+  return { ...(await keysFromMaster(master)), master: b64e(master) };
+}
+
+/**
+ * The keys that follow from the slow PBKDF2 step. The phone app keeps `master` (not the
+ * password) behind the fingerprint, so unlocking there skips PBKDF2.
+ */
+export async function keysFromMaster(masterBits) {
+  const master = typeof masterBits === 'string' ? b64d(masterBits) : masterBits;
   const hk = await crypto.subtle.importKey('raw', master, 'HKDF', false, ['deriveKey', 'deriveBits']);
   const empty = new Uint8Array(32);
   const kek = await crypto.subtle.deriveKey(
