@@ -38,4 +38,10 @@ if [ -n "$NEED_CERT" ]; then
   echo "$SAN" > "$DATA_DIR/tls/san.txt"
 fi
 
+# The Android app asks you to compare this before trusting the server.
+if [ "$TLS" = "self-signed" ] && [ -f "$DATA_DIR/tls/cert.pem" ]; then
+  FP=$(openssl x509 -in "$DATA_DIR/tls/cert.pem" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')
+  [ -n "$FP" ] && echo "[tls] Certificate SHA-256: $FP"
+fi
+
 exec node /app/server.js

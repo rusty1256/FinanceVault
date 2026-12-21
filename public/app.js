@@ -1371,6 +1371,11 @@ function renderSettings() {
         onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },
       }, '+ Add tag')),
 
+    // Only inside the Android app, which provides window.FinanceVaultApp.
+    window.FinanceVaultApp?.openConnectionSettings ? h('fieldset', {}, h('legend', {}, 'App connection'),
+      h('p', { class: 'small muted' }, 'Change the server address, or sign this phone out of Tailscale.'),
+      h('button', { onclick: () => window.FinanceVaultApp.openConnectionSettings() }, 'Connection settings')) : null,
+
     h('fieldset', {}, h('legend', {}, 'Backup'),
       h('p', { class: 'small muted' }, 'A downloaded backup is encrypted and opens with your password at the time you made it.'),
       h('button', { onclick: backup }, 'Download encrypted backup'),
