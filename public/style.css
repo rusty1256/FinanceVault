@@ -646,3 +646,13 @@ body.desk dialog.sheet::backdrop { background: rgba(0,0,0,.18); }
 body.desk dialog.sheet[open] { animation: panel-in .16s ease-out; }
 @keyframes panel-in { from { transform: translateX(40px); opacity: .6; } }
 @media (prefers-reduced-motion: reduce) { body.desk dialog.sheet[open] { animation: none; } }
+/* tag names on hover over an item's dots (desktop budget) */
+.b-dots { position: relative; padding: 6px 6px 6px 0; margin: -6px 0; cursor: default; }
+.b-dots .tag-tip {
+  display: none; position: absolute; left: calc(100% + 4px); top: 50%; transform: translateY(-50%); z-index: 4;
+  flex-direction: column; gap: 4px; padding: 8px 10px; white-space: nowrap; font-size: 13.5px; font-weight: 500;
+  background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.3);
+}
+.b-dots.has:hover .tag-tip, tr.brow:focus-visible .b-dots.has .tag-tip { display: flex; }
+.tt-row { display: flex; align-items: center; gap: 8px; }
+.b-dots.has:hover i.dot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--tag) 40%, transparent); }

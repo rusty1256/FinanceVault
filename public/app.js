@@ -927,6 +927,15 @@ function amountCell(it) {
 }
 
 const PER_WORD = { daily: 'day', weekly: 'week', fortnightly: 'fortnight', monthly: 'month', quarterly: 'quarter', halfyearly: 'half-year', yearly: 'year' };
+const tagNote = (t) => (t.cancel ? (showCancelled ? 'cancelled, shown' : 'cancelled, hidden') : t.exclude ? 'not in totals' : '');
+/** An item's tag dots; hovering them shows what each tag is. */
+function tagDots(tags) {
+  if (!tags.length) return h('span', { class: 'b-dots' }, h('i', { class: 'dot none' }));
+  return h('span', { class: 'b-dots has' },
+    tags.map((t) => h('i', { class: 'dot', style: { '--tag': t.color } })),
+    h('span', { class: 'tag-tip', role: 'tooltip' }, tags.map((t) => h('span', { class: 'tt-row' },
+      h('i', { class: 'dot', style: { '--tag': t.color } }), t.name, tagNote(t) ? h('span', { class: 'muted' }, ' · ' + tagNote(t)) : null))));
+}
 const editItem = (id) => { openSheet(itemSheet(id)); render(); };
 
 function sectionCard(s) {
@@ -947,7 +956,7 @@ function sectionCard(s) {
       onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
     },
     h('td', { class: 'b-item' }, h('div', { class: 'b-item-in' },
-      h('span', { class: 'b-dots' }, tags.length ? tags.map((t) => h('i', { class: 'dot', style: { '--tag': t.color }, title: t.name })) : h('i', { class: 'dot none' })),
+      tagDots(tags),
       h('div', {}, h('div', { class: 'b-name' }, it.name || 'Untitled', it.notes ? h('span', { class: 'b-note', title: it.notes }, ' ✎') : null),
         it.provider ? h('div', { class: 'sub' }, it.provider) : null))),
     h('td', { class: 'b-due' }, dueCell(it)),
@@ -1067,7 +1076,7 @@ function deskContent() {
   if (tab === 'budget') {
     const cards = S.data.sections.map(sectionCard).filter(Boolean);
     if (budgetFind.trim()) return cards.length ? cards : h('p', { class: 'muted' }, `Nothing matches "${budgetFind.trim()}".`);
-    return [tagLegend(), ...cards, addSectionBar()];
+    return [...cards, addSectionBar()];
   }
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
   if (tab === 'stocks') return [sharesCard()];
