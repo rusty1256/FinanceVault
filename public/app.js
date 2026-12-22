@@ -9,7 +9,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const fmt = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' });
-const money = (n) => (Math.abs(n) < 0.005 ? '–' : fmt.format(n));
+const money = (n) => (Math.abs(n) < 0.005 ? '–' : fmt.format(n).replace('-', '−'));
 const PERIOD_LABELS = ['Week', 'Month', 'Quarter', 'Year'];
 const PERIOD_CLS = ['c-w', 'c-m', 'c-q', 'c-y'];
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -745,49 +745,6 @@ function topbar() {
     h('button', { class: 'primary', onclick: () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); } }, 'Lock'));
 }
 
-function kpis() {
-  const inc = incomeYearly();
-  const out = spendYearly();
-  const tile = (label, y, cls = '') => h('div', { class: 'kpi' },
-    h('div', { class: 'kpi-label' }, label),
-    h('div', { class: 'kpi-value ' + cls }, money(y / 12)),
-    h('div', { class: 'kpi-sub' }, `${money(y / 52)} / wk · ${money(y)} / yr`));
-  return h('div', { class: 'kpis', id: 'card-top' },
-    tile('Income / month', inc),
-    tile('Spending / month', out),
-    tile('Net / month', inc - out, inc - out < 0 ? 'neg' : 'pos'));
-}
-
-function upcomingCard() {
-  const list = [];
-  let anyDates = false;
-  for (const s of S.data.sections) for (const it of s.items) {
-    if (!it.nextDue || isCancelled(it)) continue;
-    anyDates = true;
-    const d = nextOccurrence(it.nextDue, it.freq);
-    if (!d) continue;
-    const days = daysUntil(d);
-    if (days <= UPCOMING_DAYS) list.push({ it, s, d, days });
-  }
-  list.sort((a, b) => a.d - b.d);
-  const when = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `in ${n} days`);
-  const where = (s, it) => [s.name, s.groups.find((g) => g.id === it.group)?.name].filter(Boolean).join(' › ');
-  return h('section', { class: 'card', id: 'card-due' },
-    h('div', { class: 'card-head' }, h('h2', {}, `Due in the next ${UPCOMING_DAYS} days`),
-      list.length ? h('span', { class: 'muted' }, money(list.reduce((t, x) => t + (Number(x.it.amount) || 0), 0)) + ' total') : null),
-    list.length
-      ? h('div', { class: 'table-wrap' }, h('table', { class: 'upcoming' }, h('tbody', {}, list.map(({ it, s, d, days }) =>
-        h('tr', { class: days <= 7 ? 'soon' : '' },
-          h('td', {}, fmtDay(d)),
-          h('td', { class: 'muted' }, when(days)),
-          h('td', {}, it.name || 'Untitled'),
-          h('td', { class: 'muted' }, where(s, it)),
-          h('td', { class: 'num' }, money(Number(it.amount) || 0)))))))
-      : h('p', { class: 'muted small pad' }, anyDates
-        ? 'Nothing due soon.'
-        : 'Set a date in the "Next due" column of a bill and it will show here. Recurring dates roll forward on their own.'));
-}
-
 function tagLegend() {
   if (!S.data.tags.length) return null;
   return h('div', { class: 'legend' }, S.data.tags.map((t) =>
@@ -1104,7 +1061,7 @@ function phoneContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
   if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard()];
-  return [kpis(), sharesOverview(), spendCard(), trendCard(), upcomingCard()];
+  return overviewCards();
 }
 
 // ---- Desktop: a slim rail of views down the left, one view at a time (the same
@@ -1157,7 +1114,7 @@ function deskContent() {
   }
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
   if (tab === 'stocks') return [sharesCard(), dividendCard(), valueCard()];
-  return [kpis(), sharesOverview(), spendCard(), trendCard(), upcomingCard()];
+  return overviewCards();
 }
 
 function sectionJump() {
@@ -1741,7 +1698,7 @@ function sharesKpis() {
     tile('Worth now', t.priced ? money(t.value) : '–', t.missing ? `${plural(t.missing, 'holding')} without a price` : `You paid ${money(t.cost)}`),
     tile('Gain', gainEl(t.gain, t.gainPct), 'On the shares you hold'),
     tile('Today', gainEl(t.day, t.dayPct), 'Since yesterday\'s close'),
-    tile('Sold + dividends', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
+    tile('Sold + dividends', h('span', { class: gainCls(t.banked) }, signed(t.banked)), dots([Math.abs(t.realised) >= 0.005 ? `Sales ${signed(t.realised)}` : null, t.divs >= 0.005 ? `Dividends ${money(t.divs)}` : null]).join('') || 'None yet'));
 }
 
 // ------------------------------------------------------------------ charts
@@ -1788,6 +1745,126 @@ function showTip(wrap, x, y, lines) {
 }
 const hideTip = (wrap) => { const t = wrap.querySelector('.chart-tip'); if (t) t.hidden = true; };
 
+// ---- Overview: this month first, then what's due, where it's going and shares.
+
+const daysIn = (key) => new Date(+key.slice(0, 4), +key.slice(5, 7), 0).getDate();
+const monthName = (key) => new Date(+key.slice(0, 4), +key.slice(5, 7) - 1, 1).toLocaleDateString('en-AU', { month: 'long' });
+const openSpendDetails = () => openSheet({ title: () => `Spending · ${monthLabel(S.month)}`, build: () => spendDetails() });
+
+function monthHero() {
+  const key = S.month;
+  const now = today().slice(0, 7);
+  const isNow = key === now;
+  const { total } = monthSpend(key);
+  const budget = spendYearly() / 12;
+  const dim = daysIn(key);
+  const day = +today().slice(8, 10);
+  let note = null;
+  let mark = null;
+  if (isNow && budget > 0) {
+    const expected = (budget * day) / dim;
+    const diff = expected - total;
+    mark = (day / dim) * 100;
+    if (total > budget + 0.005) note = h('p', { class: 'pace-note neg' }, `${money(total - budget)} over this month's budget`);
+    else if (Math.abs(diff) < 1) note = h('p', { class: 'pace-note' }, 'Right where you\'d expect by today');
+    else if (diff > 0) note = h('p', { class: 'pace-note pos' }, `On track: ${money(diff)} under where you'd expect by today`);
+    else note = h('p', { class: 'pace-note neg' }, `${money(-diff)} ahead of where you'd expect by today`);
+  } else if (key < now && budget > 0) {
+    const diff = budget - total;
+    note = h('p', { class: 'pace-note ' + (diff >= 0 ? 'pos' : 'neg') }, diff >= 0 ? `Came in ${money(diff)} under budget` : `Went ${money(-diff)} over budget`);
+  }
+  const inc = incomeYearly() / 12;
+  const left = inc - budget;
+  const title = isNow ? `${monthName(key)} so far` : monthLabel(key);
+  return h('section', { class: 'card hero', id: 'card-spend' },
+    h('div', { class: 'hero-main' },
+      h('div', { class: 'card-head spend-head hero-head' },
+        h('h2', {}, title),
+        isNow ? h('span', { class: 'muted small' }, `${plural(dim - day, 'day')} left`) : null,
+        h('div', { class: 'month-nav' },
+          h('button', { class: 'icon', 'aria-label': 'Previous month', onclick: () => { S.month = shiftMonth(key, -1); render(); } }, '◀'),
+          h('button', { class: 'icon', 'aria-label': 'Next month', onclick: () => { S.month = shiftMonth(key, 1); render(); } }, '▶'),
+          isNow ? null : h('button', { class: 'link', onclick: () => { S.month = now; render(); } }, 'This month')),
+        h('div', { class: 'spacer' }),
+        isPhone ? null : h('button', { onclick: () => openBankImport() }, 'Import statement'),
+        h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
+      h('div', { class: 'hero-fig' },
+        h('span', { class: 'hero-total' }, total > 0.005 ? money(total) : '$0'),
+        budget > 0 ? h('span', { class: 'muted' }, `of ${money(budget)} budgeted`) : h('span', { class: 'muted' }, 'No budget yet')),
+      h('div', { class: 'pace' }, bar(total, budget),
+        mark != null ? h('i', { class: 'pace-mark', style: { left: mark.toFixed(1) + '%' }, title: 'Where you\'d expect to be by today' }) : null),
+      note),
+    h('div', { class: 'hero-side' },
+      h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Income / month'),
+        inc ? h('strong', {}, money(inc)) : h('button', { class: 'link', onclick: () => setTab('plan') }, 'Add your income')),
+      h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Budgeted / month'), h('strong', {}, money(budget))),
+      inc ? h('div', { class: 'hs-row hs-total' }, h('span', { class: 'muted' }, 'Left over'), h('strong', { class: left < 0 ? 'neg' : 'pos' }, signed(left))) : null));
+}
+
+function whereCard() {
+  const key = S.month;
+  const { bySec } = monthSpend(key);
+  const rows = S.data.sections.map((s) => ({ name: s.name || 'Untitled', spent: bySec.get(s.id) || 0, budget: sectionYearly(s) / 12 }))
+    .filter((r) => r.spent > 0.005 || r.budget > 0.005);
+  if ((bySec.get('') || 0) > 0.005) rows.push({ name: 'Other', spent: bySec.get(''), budget: 0 });
+  const n = S.data.entries.filter((e) => e.date.startsWith(key)).length;
+  return h('section', { class: 'card', id: 'card-where' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Where it\'s going'), h('div', { class: 'spacer' }),
+      h('button', { class: 'link', onclick: openSpendDetails }, n ? `Entries (${n})` : 'Details')),
+    h('div', { class: 'where-body' }, rows.length
+      ? rows.map((r) => h('div', { class: 'sp-row' },
+        h('div', { class: 'sp-line' }, h('span', {}, r.name),
+          h('span', { class: 'sp-fig' }, r.spent > 0.005 ? money(r.spent) : '$0', r.budget ? h('span', { class: 'muted' }, ` / ${money(r.budget)}`) : null)),
+        bar(r.spent, r.budget)))
+      : h('p', { class: 'muted small' }, 'Add items to your budget and log spending to see it here.')));
+}
+
+let dueDays = 14;
+function upcomingCard() {
+  const list = [];
+  let anyDates = false;
+  for (const s of S.data.sections) for (const it of s.items) {
+    if (!it.nextDue || isCancelled(it)) continue;
+    anyDates = true;
+    const d = nextOccurrence(it.nextDue, it.freq);
+    if (!d) continue;
+    const days = daysUntil(d);
+    if (days <= dueDays) list.push({ it, d, days });
+  }
+  list.sort((a, b) => a.d - b.d);
+  const when = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+  const other = dueDays === 14 ? 60 : 14;
+  return h('section', { class: 'card', id: 'card-due' },
+    h('div', { class: 'card-head' }, h('h2', {}, `Due next ${dueDays} days`), h('div', { class: 'spacer' }),
+      (() => { const tot = list.reduce((t, x) => t + (Number(x.it.amount) || 0), 0); return tot > 0.005 ? h('span', { class: 'muted small' }, money(tot)) : null; })()),
+    list.length
+      ? h('table', { class: 'due-table' }, h('tbody', {}, list.map(({ it, d, days }) =>
+        h('tr', { class: 'due-row', onclick: () => (isPhone ? openSheet(itemSheet(it.id)) : editItem(it.id)) },
+          h('td', {}, h('div', {}, it.name || 'Untitled'),
+            h('div', { class: 'due-sub' + (days <= 3 ? ' soon' : '') }, dots([`${fmtDay(d)} · ${when(days)}`,
+              it.fixed ? 'paid automatically' : null, paidFor(it, isoDate(d)) ? 'logged' : null]))),
+          h('td', { class: 'num' }, money(Number(it.amount) || 0))))))
+      : h('p', { class: 'muted small pad' }, anyDates ? `Nothing due in the next ${dueDays} days.` : 'Give a bill a "Next due" date and it shows here.'),
+    anyDates ? h('div', { class: 'card-foot' }, h('button', { class: 'link small', onclick: () => { dueDays = other; render(); } }, `Show the next ${other} days`)) : null);
+}
+
+function sharesOverview() {
+  if (!S.data.shares.length) return null;
+  const t = sharesTotals();
+  return h('section', { class: 'card', id: 'card-shares-sum' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Shares'), h('div', { class: 'spacer' }),
+      h('button', { class: 'link', onclick: () => setTab('stocks') }, 'Stocks →')),
+    h('div', { class: 'mini-shares' },
+      h('div', { class: 'mini-worth' }, t.priced ? money(t.value) : '–'),
+      h('div', { class: 'mini-day' }, gainEl(t.day, t.dayPct), h('span', { class: 'muted' }, ' today')),
+      h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Gain on shares held'), gainEl(t.gain, t.gainPct)),
+      Math.abs(t.banked) >= 0.005 ? h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Sold + dividends'), h('span', { class: gainCls(t.banked) }, signed(t.banked))) : null,
+      h('p', { class: 'muted small' }, quotesLine())));
+}
+
+/** The Overview's cards, the same on a computer and a phone (a phone stacks the grid). */
+const overviewCards = () => [monthHero(), h('div', { class: 'ov-grid' }, [upcomingCard(), whereCard(), sharesOverview()].filter(Boolean)), trendCard()];
+
 // ---- spending by month (Overview)
 
 /** What was spent in a month: logged spending plus fixed-price items not logged that month. */
@@ -1815,7 +1892,7 @@ function trendCard() {
   const months = [];
   for (let k = start; k <= now; k = shiftMonth(k, 1)) months.push({ key: k, ...monthSpend(k) });
   const budget = spendYearly() / 12;
-  const head = h('div', { class: 'card-head' }, h('h2', {}, 'Spending by month'),
+  const head = h('div', { class: 'card-head' }, h('h2', {}, 'Last 12 months'),
     h('span', { class: 'muted small' }, budget ? `Budget ${money(budget)} a month (today's budget)` : ''));
   if (months.length < 2) {
     return h('section', { class: 'card', id: 'card-trend' }, head,
@@ -1866,7 +1943,7 @@ function trendCard() {
   const wrap = h('div', { class: 'chart-wrap' }, plot);
   wrapRef.el = wrap;
   const table = h('div', { class: 'table-wrap' }, h('table', { class: 'chart-table' },
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Month'), h('th', { scope: 'col', class: 'num' }, 'Spent'), h('th', { scope: 'col', class: 'num' }, 'Against budget'))),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Month'), h('th', { scope: 'col', class: 'num' }, 'Spent'), h('th', { scope: 'col', class: 'num' }, 'vs budget'))),
     h('tbody', {}, months.map((m) => h('tr', {}, h('td', {}, monthLabel(m.key) + (m.key === now ? ' (so far)' : '')), h('td', { class: 'num' }, money(m.total)),
       h('td', { class: 'num ' + (budget && m.total > budget ? 'neg' : '') }, budget ? (m.total > budget ? '+' : '−') + money(Math.abs(m.total - budget)).replace('-', '') : '–'))))));
   return h('section', { class: 'card', id: 'card-trend' }, head,
@@ -2049,14 +2126,6 @@ function valueCard() {
 }
 
 /** Shares totals on the Overview, when there are any holdings. */
-function sharesOverview() {
-  if (!S.data.shares.length) return null;
-  return h('section', { class: 'card', id: 'card-shares-sum' },
-    h('div', { class: 'card-head' }, h('h2', {}, 'Shares'), isPhone ? null : h('span', { class: 'muted small' }, quotesLine()),
-      h('div', { class: 'spacer' }), h('button', { class: 'link', onclick: () => setTab('stocks') }, 'Open Stocks →')),
-    h('div', { class: 'pad' }, sharesKpis()));
-}
-
 const sharesHeadButtons = () => [
   h('button', { class: 'icon-btn', title: 'Update prices', 'aria-label': 'Update prices', disabled: QS.busy, onclick: () => refreshQuotes(true) }, '↻'),
   h('button', { class: 'primary', onclick: () => openTrade() }, '+ Add trade')];
@@ -2301,7 +2370,7 @@ function entryRow(e, { showItem = true } = {}) {
     h('span', { class: 'e-amt' }, money(amt(e))));
 }
 
-function spendCard() {
+function spendDetails() {
   const key = S.month;
   const list = S.data.entries.filter((e) => e.date.startsWith(key))
     .sort((a, b) => b.date.localeCompare(a.date));
@@ -2352,30 +2421,19 @@ function spendCard() {
   if (orphan) rows.push(h('div', { class: 'sp-row' }, h('div', { class: 'sp-line' }, h('strong', {}, 'Other'), h('span', { class: 'sp-fig' }, money(orphan.spent)))));
   const total = list.reduce((t, e) => t + amt(e), 0) + autos.reduce((t, a) => t + a.v, 0);
   const isNow = key === today().slice(0, 7);
-  return h('section', { class: 'card', id: 'card-spend' },
-    h('div', { class: 'card-head spend-head' },
-      h('h2', {}, 'Spending'),
-      h('div', { class: 'month-nav' },
-        h('button', { class: 'icon', 'aria-label': 'Previous month', onclick: () => { S.month = shiftMonth(key, -1); render(); } }, '◀'),
-        h('span', { class: 'month' }, monthLabel(key)),
-        h('button', { class: 'icon', 'aria-label': 'Next month', onclick: () => { S.month = shiftMonth(key, 1); render(); } }, '▶'),
-        isNow ? null : h('button', { class: 'link', onclick: () => { S.month = today().slice(0, 7); render(); } }, 'This month')),
-      h('div', { class: 'spacer' }),
-      isPhone ? null : h('button', { onclick: () => openBankImport() }, 'Import statement'),
-      h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
-    h('div', { class: 'spend-body' },
+  return h('div', { class: 'spend-body' },
       h('div', { class: 'sp-row total' },
         h('div', { class: 'sp-line' }, h('strong', {}, 'Total'),
           h('span', { class: 'sp-fig' }, money(total), h('span', { class: 'muted' }, ` of ${money(totBudget)} budgeted`))),
         bar(total, totBudget)),
-      rows.length ? rows : h('p', { class: 'muted small' }, `Nothing logged for ${monthLabel(key)}. Tap + to record a bill or a shop.`),
+      rows.length ? rows : h('p', { class: 'muted small' }, `Nothing logged for ${monthLabel(key)}.`),
       list.length ? h('div', { class: 'entries' }, h('div', { class: 'label' }, `Entries (${list.length})`), list.map((e) => entryRow(e))) : null,
       autos.length ? h('details', { class: 'entries autos' },
         h('summary', { class: 'label' }, `Fixed, added automatically (${autos.length}) · ${money(autos.reduce((t, a) => t + a.v, 0))}`),
         autos.map(({ s, it, v }) => h('div', { class: 'entry auto' },
           h('span', { class: 'e-date' }, 'Monthly'),
           h('span', { class: 'e-what' }, itemLabel(s, it), h('span', { class: 'muted' }, ` · ${s.name}`)),
-          h('span', { class: 'e-amt' }, money(v))))) : null));
+          h('span', { class: 'e-amt' }, money(v))))) : null);
 }
 
 function loggedList(it) {

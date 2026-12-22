@@ -25,7 +25,7 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **Update notice.** The server checks GitHub for a newer image every 6 hours and shows it in Settings → About and on the rail. Set `UPDATE_CHECK=off` to stop it.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
-- **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
+- **Overview.** Opens on this month: what you have spent against the budget, with a mark showing where you would expect to be by today, plus income and what is left over. Below are the bills due in the next 14 (or 60) days, where the money is going by section (with **Entries** for the full list), your shares, and the last 12 months. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
 - **Price history.** When an amount changes, the old price is recorded and the change is shown as ▲/▼ %.
 - **Notes on each item** for policy numbers, references and the like. Click ☰ on the row.
 - **Tags** with colours and a total for each tag.
