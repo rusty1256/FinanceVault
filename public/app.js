@@ -2391,7 +2391,7 @@ function entryRow(e, { showItem = true } = {}) {
   const who = userName(e.by);
   return h('button', { class: 'entry', onclick: () => openLog({ id: e.id }), title: 'Edit' },
     h('span', { class: 'e-date' }, fmtShort(e.date)),
-    h('span', { class: 'e-what' }, showItem ? what : null, e.note ? h('span', { class: 'muted' }, (showItem ? ' · ' : '') + e.note) : null,
+    h('span', { class: 'e-what' }, showItem ? what : null, e.split ? h('span', { class: 'split-tag', title: 'Part of a split payment' }, 'split') : null, e.note ? h('span', { class: 'muted' }, (showItem ? ' · ' : '') + e.note) : null,
       who && S.users.length > 1 ? h('span', { class: 'muted' }, ` · ${who}`) : null),
     h('span', { class: 'e-amt' }, money(amt(e))));
 }
@@ -2482,27 +2482,40 @@ function loggedList(it) {
     h('button', { class: 'link', onclick: () => openLog({ item: it.id }) }, '+ Log spending for this'));
 }
 
-/** Open the log dialog: openLog() for a new entry, openLog({ item }) prefilled, openLog({ id }) to edit. */
+/**
+ * Open the log dialog: openLog() for a new entry, openLog({ item }) prefilled, openLog({ id }) to edit, and
+ * openLog({ split: true, amount, date, note, onDone }) to split one payment between items (e.g. from a bank
+ * statement). A split payment is several entries sharing the same `split` id; editing one edits them all.
+ */
 function openLog(init = {}) {
   const existing = init.id ? S.data.entries.find((e) => e.id === init.id) : null;
+  const group = existing?.split ? S.data.entries.filter((e) => e.split === existing.split) : existing ? [existing] : [];
+  let splitting = Boolean(init.split) || group.length > 1;
   const recent = [];
   for (const e of [...S.data.entries].reverse()) {
     if (e.item && itemLoc(e.item) && !isCancelled(itemLoc(e.item).it) && !recent.includes(e.item)) recent.push(e.item);
     if (recent.length >= 6) break;
   }
-  const start = existing ? (itemLoc(existing.item) ? 'i:' + existing.item : existing.section ? 's:' + existing.section : '')
-    : init.item ? 'i:' + init.item : recent[0] ? 'i:' + recent[0] : '';
+  const locVal = (e) => (itemLoc(e.item) ? 'i:' + e.item : e.section ? 's:' + e.section : '');
+  const start = existing ? locVal(existing) : init.item ? 'i:' + init.item : recent[0] ? 'i:' + recent[0] : '';
+  const keepIds = new Set(group.map((e) => e.item));
+  const makeSel = (value, attrs = {}) => {
+    const s = h('select', attrs,
+      h('option', { value: '' }, 'Choose…'),
+      recent.length ? h('optgroup', { label: 'Recent' }, recent.map((id) => { const { s: sec, it } = itemLoc(id); return h('option', { value: 'i:' + id }, `${itemLabel(sec, it)} (${sec.name})`); })) : null,
+      S.data.sections.map((sec) => h('optgroup', { label: sec.name },
+        sec.items.filter((it) => !isCancelled(it) || keepIds.has(it.id)).map((it) => h('option', { value: 'i:' + it.id }, itemLabel(sec, it))),
+        h('option', { value: 's:' + sec.id }, `Other (${sec.name})`))));
+    s.value = value;
+    return s;
+  };
+  const round2 = (n) => Math.round(n * 100) / 100;
 
-  const sel = h('select', { id: 'log-item', 'aria-label': 'What for' },
-    h('option', { value: '' }, 'Choose…'),
-    recent.length ? h('optgroup', { label: 'Recent' }, recent.map((id) => { const { s, it } = itemLoc(id); return h('option', { value: 'i:' + id }, `${itemLabel(s, it)} (${s.name})`); })) : null,
-    S.data.sections.map((s) => h('optgroup', { label: s.name },
-      s.items.filter((it) => !isCancelled(it) || existing?.item === it.id).map((it) => h('option', { value: 'i:' + it.id }, itemLabel(s, it))),
-      h('option', { value: 's:' + s.id }, `Other (${s.name})`))));
-  sel.value = start;
-  const amount = h('input', { id: 'log-amount', type: 'text', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off', value: existing ? amt(existing).toFixed(2) : '' });
-  const date = h('input', { id: 'log-date', type: 'date', value: existing?.date || today() });
-  const note = h('input', { id: 'log-note', type: 'text', placeholder: 'e.g. Woolworths, Dec quarter', maxlength: '200', value: existing?.note || '' });
+  const sel = makeSel(start, { id: 'log-item', 'aria-label': 'What for' });
+  const startAmount = existing ? group.reduce((t, e) => t + amt(e), 0) : init.amount > 0 ? init.amount : 0;
+  const amount = h('input', { id: 'log-amount', type: 'text', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off', value: startAmount ? startAmount.toFixed(2) : '' });
+  const date = h('input', { id: 'log-date', type: 'date', value: existing?.date || init.date || today() });
+  const note = h('input', { id: 'log-note', type: 'text', placeholder: 'e.g. Woolworths, Dec quarter', maxlength: '200', value: existing?.note ?? init.note ?? '' });
   const info = h('p', { class: 'muted small', id: 'log-info' });
   const upd = h('input', { type: 'checkbox', id: 'log-update' });
   const updRow = h('label', { class: 'inline', hidden: true }, upd, h('span', {}, "Also make this the item's budgeted amount"));
@@ -2519,49 +2532,124 @@ function openLog(init = {}) {
   sel.addEventListener('change', showInfo);
   showInfo();
 
-  const save = (ev) => {
-    ev.preventDefault();
-    const v = sel.value;
-    if (!v) return (err.textContent = 'Choose what it was for.');
-    const n = parseAmount(amount.value);
-    if (!(n > 0)) return (err.textContent = 'Enter the amount.');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) return (err.textContent = 'Choose a date.');
-    const loc = v.startsWith('i:') ? itemLoc(v.slice(2)) : null;
-    const fields = {
-      date: date.value, amount: n, note: note.value.trim(),
-      item: loc ? loc.it.id : '', section: loc ? loc.s.id : v.slice(2),
-    };
-    if (existing) Object.assign(existing, fields);
-    else S.data.entries.push({ id: uid(), ...fields, by: S.me.id });
-    if (loc && upd.checked) setAmount(loc.it, n);
-    S.month = fields.date.slice(0, 7);
+  // ---- the parts of a split payment
+  const parts = group.length > 1
+    ? group.map((e) => ({ id: e.id, value: locVal(e), amount: amt(e).toFixed(2) }))
+    : [{ value: start, amount: '' }, { value: '', amount: '' }];
+  const partsBox = h('div', { class: 'split-parts' });
+  const leftEl = h('p', { class: 'small split-left', 'aria-live': 'polite' });
+  const total = () => parseAmount(amount.value) || 0;
+  const showLeft = () => {
+    const given = parts.reduce((t, p) => t + (parseAmount(p.amount) > 0 ? parseAmount(p.amount) : 0), 0);
+    const blanks = parts.filter((p) => p.value && !(parseAmount(p.amount) > 0)).length;
+    const left = round2(total() - given);
+    const bad = left < -0.005 || (left > 0.005 && !blanks);
+    leftEl.className = 'small split-left ' + (bad ? 'error' : 'muted');
+    leftEl.textContent = !total() ? 'Enter the total first.'
+      : left < -0.005 ? `The parts add up to ${money(-left)} more than the total.`
+        : Math.abs(left) < 0.005 ? 'All of it is split.'
+          : blanks ? `${money(left)} goes to the part left blank.` : `${money(left)} still to split.`;
+  };
+  const drawParts = () => {
+    partsBox.replaceChildren(...parts.map((p, i) => h('div', { class: 'split-row' },
+      (() => { const s = makeSel(p.value, { 'aria-label': `Part ${i + 1}: what for` }); s.addEventListener('change', () => { p.value = s.value; showLeft(); }); return s; })(),
+      h('input', { type: 'text', inputmode: 'decimal', class: 'split-amt', placeholder: 'the rest', autocomplete: 'off', 'aria-label': `Part ${i + 1}: amount`, value: p.amount, oninput: (e) => { p.amount = e.target.value; showLeft(); } }),
+      parts.length > 2 ? h('button', { type: 'button', class: 'icon', 'aria-label': `Remove part ${i + 1}`, onclick: () => { parts.splice(i, 1); drawParts(); } }, '✕') : h('span', { class: 'split-x' }))),
+    h('button', { type: 'button', class: 'link small', onclick: () => { parts.push({ value: '', amount: '' }); drawParts(); partsBox.querySelectorAll('select')[parts.length - 1]?.focus(); } }, '+ Add another part'));
+    showLeft();
+  };
+  amount.addEventListener('input', () => { if (splitting) showLeft(); });
+
+  const finish = () => {
+    S.month = date.value.slice(0, 7);
     changed();
     $('logdlg').close();
     render();
+    init.onDone?.();
+  };
+  const save = (ev) => {
+    ev.preventDefault();
+    err.textContent = '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) return (err.textContent = 'Choose a date.');
+    const base = { date: date.value, note: note.value.trim() };
+    const where = (v) => { const loc = v.startsWith('i:') ? itemLoc(v.slice(2)) : null; return { loc, item: loc ? loc.it.id : '', section: loc ? loc.s.id : v.slice(2) }; };
+    if (!splitting) {
+      const v = sel.value;
+      if (!v) return (err.textContent = 'Choose what it was for.');
+      const n = parseAmount(amount.value);
+      if (!(n > 0)) return (err.textContent = 'Enter the amount.');
+      const { loc, item, section } = where(v);
+      const fields = { ...base, amount: n, item, section };
+      if (existing) {
+        for (const e of group) if (e !== existing) S.data.entries.splice(S.data.entries.indexOf(e), 1);
+        Object.assign(existing, fields);
+        delete existing.split;
+      } else S.data.entries.push({ id: uid(), ...fields, by: S.me.id });
+      if (loc && upd.checked) setAmount(loc.it, n);
+      return finish();
+    }
+    const T = round2(total());
+    if (!(T > 0)) return (err.textContent = 'Enter the total.');
+    if (parts.some((p) => !p.value && parseAmount(p.amount) > 0)) return (err.textContent = 'Choose what each part was for.');
+    const chosen = parts.filter((p) => p.value);
+    if (chosen.length < 2) return (err.textContent = 'Choose at least two things to split it between.');
+    const blanks = chosen.filter((p) => !(parseAmount(p.amount) > 0));
+    if (blanks.length > 1) return (err.textContent = 'Give every part an amount, except at most one for the rest.');
+    const given = round2(chosen.reduce((t, p) => t + (parseAmount(p.amount) > 0 ? parseAmount(p.amount) : 0), 0));
+    if (given - T > 0.005) return (err.textContent = `The parts add up to ${money(given)}, more than the total of ${money(T)}.`);
+    if (!blanks.length && Math.abs(given - T) > 0.005) return (err.textContent = `The parts add up to ${money(given)}, not ${money(T)}.`);
+    if (blanks.length && T - given < 0.005) return (err.textContent = 'Nothing is left for the part with no amount.');
+    const sid = existing?.split || uid();
+    const reuse = new Set(chosen.map((p) => p.id).filter(Boolean));
+    for (const e of group) if (!reuse.has(e.id)) S.data.entries.splice(S.data.entries.indexOf(e), 1);
+    // A single entry being split keeps its id for the first part.
+    if (existing && group.length === 1 && !chosen.some((p) => p.id)) chosen[0].id = existing.id;
+    for (const p of chosen) {
+      const n = parseAmount(p.amount) > 0 ? round2(parseAmount(p.amount)) : round2(T - given);
+      const { item, section } = where(p.value);
+      const fields = { ...base, amount: n, item, section, split: sid };
+      const e = p.id ? S.data.entries.find((x) => x.id === p.id) : null;
+      if (e) Object.assign(e, fields);
+      else S.data.entries.push({ id: uid(), ...fields, by: existing?.by || S.me.id });
+    }
+    return finish();
   };
 
-  $('logdlg-title').textContent = existing ? 'Edit spending' : 'Log spending';
-  $('logdlg-body').replaceChildren(h('form', { class: 'stack log-form', onsubmit: save },
-    h('label', {}, 'What for', sel),
-    info,
-    h('label', {}, 'Amount', amount),
-    h('label', {}, 'Date', date),
-    h('label', {}, 'Note (optional)', note),
-    updRow,
-    err,
-    h('div', { class: 'inline log-actions' },
-      h('button', { type: 'submit', class: 'primary' }, existing ? 'Save' : 'Log it'),
-      existing ? h('button', {
-        type: 'button', class: 'danger',
-        onclick: () => {
-          if (!confirm('Delete this entry?')) return;
-          S.data.entries.splice(S.data.entries.indexOf(existing), 1);
-          changed(); $('logdlg').close(); render();
-        },
-      }, 'Delete') : null,
-      h('button', { type: 'button', onclick: () => $('logdlg').close() }, 'Cancel'))));
-  $('logdlg').showModal();
-  amount.focus();
+  const draw = () => {
+    $('logdlg-title').textContent = existing ? (splitting ? 'Edit split payment' : 'Edit spending') : splitting ? 'Split a payment' : 'Log spending';
+    const toggle = h('button', {
+      type: 'button', class: 'link small split-toggle',
+      onclick: () => {
+        splitting = !splitting;
+        if (splitting) { parts[0].value = parts[0].value || sel.value; if (!parts[0].amount && parts.length === 2 && !parts[1].value) parts[0].amount = ''; }
+        else sel.value = parts.find((p) => p.value)?.value || sel.value;
+        draw();
+      },
+    }, splitting ? 'Don\'t split it' : 'Split between items');
+    $('logdlg-body').replaceChildren(h('form', { class: 'stack log-form' + (splitting ? ' splitting' : ''), onsubmit: save },
+      splitting
+        ? [h('label', {}, 'Total', amount), h('div', { class: 'split-head' }, h('span', {}, 'Split between'), toggle), partsBox, leftEl]
+        : [h('label', {}, 'What for', sel), h('div', { class: 'split-head' }, info, toggle), h('label', {}, 'Amount', amount)],
+      h('label', {}, 'Date', date),
+      h('label', {}, 'Note (optional)', note),
+      splitting ? null : updRow,
+      err,
+      h('div', { class: 'inline log-actions' },
+        h('button', { type: 'submit', class: 'primary' }, existing ? 'Save' : splitting ? 'Log the parts' : 'Log it'),
+        existing ? h('button', {
+          type: 'button', class: 'danger',
+          onclick: () => {
+            if (!confirm(group.length > 1 ? `Delete this payment (all ${group.length} parts)?` : 'Delete this entry?')) return;
+            for (const e of group) S.data.entries.splice(S.data.entries.indexOf(e), 1);
+            changed(); $('logdlg').close(); render();
+          },
+        }, 'Delete') : null,
+        h('button', { type: 'button', onclick: () => $('logdlg').close() }, 'Cancel'))));
+    if (splitting) drawParts();
+  };
+  draw();
+  if (!$('logdlg').open) $('logdlg').showModal();
+  (splitting && !startAmount ? amount : splitting ? partsBox.querySelector('.split-amt') : amount)?.focus();
 }
 
 const findItem = (id) => {
@@ -3152,12 +3240,18 @@ function openBankImport() {
   bankDialog().showModal();
 }
 
+/** Split payments: one { date, total } per split, for spotting a statement line already logged. */
+const splitTotals = () => { const m = new Map(); for (const e of S.data.entries) if (e.split) { const g = m.get(e.split) || { date: e.date, total: 0 }; g.total += amt(e); m.set(e.split, g); } return [...m.values()]; };
 function prepareLines(list) {
   return list.map((l) => {
     const m = l.amount < 0 ? bankMatch(l.desc) : null;
     const amount = Math.abs(l.amount);
     const dup = m && S.data.entries.some((e) => e.item === m.id && Math.abs(amt(e) - amount) < 0.005
       && Math.abs(Date.parse(e.date) - Date.parse(l.date)) <= 3 * 86400000);
+    // A payment you split before: its parts add up to this amount, on about the same date.
+    const near = (e) => Math.abs(Date.parse(e.date) - Date.parse(l.date)) <= 3 * 86400000;
+    const splitDup = l.amount < 0 && splitTotals().some((g) => Math.abs(g.total - amount) < 0.005 && near(g));
+    if (splitDup) return { ...l, amount, out: true, item: '', how: '', dup: true, done: true, on: false };
     return { ...l, amount, out: l.amount < 0, item: m?.id || '', how: m?.how || '', dup: Boolean(dup), on: Boolean(m) && !dup };
   });
 }
@@ -3188,17 +3282,22 @@ function renderBank() {
   const lines = bank.lines.filter((l) => l.out || bank.showIn);
   const chosen = bank.lines.filter((l) => l.on && l.item);
   const total = chosen.reduce((t, l) => t + l.amount, 0);
-  const options = [h('option', { value: '' }, '— skip —'), ...S.data.sections.map((s) => h('optgroup', { label: s.name || 'Untitled' },
+  const options = [h('option', { value: '' }, '— skip —'), h('option', { value: '__split' }, 'Split between items…'), ...S.data.sections.map((s) => h('optgroup', { label: s.name || 'Untitled' },
     s.items.filter((it) => !isCancelled(it)).map((it) => h('option', { value: it.id }, itemLabel(s, it)))))];
   const rowEl = (l) => h('tr', { class: (l.on && l.item ? 'on' : '') + (l.dup ? ' dup' : '') },
-    h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Log this payment', checked: l.on && Boolean(l.item), disabled: !l.item,
+    h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Log this payment', checked: l.on && Boolean(l.item), disabled: !l.item || l.done,
       onchange: (e) => { l.on = e.target.checked; renderBank(); } })),
     h('td', { class: 'nowrap' }, fmtYmd(l.date)),
     h('td', { class: 'bank-desc' }, l.desc),
     h('td', { class: 'num nowrap' + (l.out ? '' : ' pos') }, (l.out ? '' : '+') + money(l.amount)),
-    h('td', {}, h('select', {
+    h('td', {}, l.done ? h('span', { class: 'muted small' }, 'Split and logged') : h('select', {
       'aria-label': 'Log as', value: l.item,
       onchange: (e) => {
+        if (e.target.value === '__split') {
+          e.target.value = l.item;
+          openLog({ split: true, amount: l.amount, date: l.date, note: l.desc.slice(0, 80), onDone: () => { l.item = ''; l.on = false; l.done = true; l.how = ''; renderBank(); } });
+          return;
+        }
         l.item = e.target.value; l.on = Boolean(l.item); l.how = l.item ? 'you chose' : '';
         // Remember it, and apply it to other payments from the same payee in this file.
         const key = bankKey(l.desc);

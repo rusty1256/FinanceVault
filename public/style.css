@@ -814,3 +814,14 @@ table.mini-table { width: 100%; table-layout: fixed; border-collapse: collapse; 
 .rail-btn.warn, .icon-btn.warn { position: relative; }
 .rail-btn.warn::after, .icon-btn.warn::after { content: ""; position: absolute; top: 4px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .icon-btn.warn::after { top: 2px; right: 2px; }
+
+/* ---------- v18: split a payment ---------- */
+.split-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.split-head .split-toggle { white-space: nowrap; }
+.split-parts { display: flex; flex-direction: column; gap: 8px; }
+.split-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 32px; gap: 8px; align-items: center; }
+.split-row .split-amt { text-align: right; }
+.split-left { margin: 0; }
+.split-tag { display: inline-block; margin: 0 6px; padding: 0 6px; border-radius: 8px; font-size: 11.5px; background: var(--line); color: var(--muted); }
+.split-head > span:first-child { font-weight: 600; }
+.split-parts > .link { align-self: flex-start; padding-left: 0; }
