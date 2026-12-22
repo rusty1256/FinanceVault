@@ -588,3 +588,61 @@ input.switch { width: 22px; height: 22px; accent-color: var(--accent); cursor: p
 .set-card p.small:empty { display: none; }
 .set-card > .set-desc:first-child { margin-top: 0; }
 .set-card a, .set-card a:visited { color: var(--accent); }
+
+/* ---------- v12: read-only budget table + side panel ---------- */
+.budget-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.budget-bar .sec-jump { padding: 0; border: 0; background: none; flex: 1 1 320px; }
+.bb-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bb-find { width: 200px !important; margin-right: 8px; background: var(--input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+.col-chip { border-radius: 99px; padding: 4px 12px; font-size: 13.5px; }
+.col-chip.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+body.desk[data-tab="budget"] .card { scroll-margin-top: 130px; }
+
+.bsec .card-head { gap: 12px; }
+.bsec-name { margin: 0; font-size: 18px; }
+.bsec .acct { margin-left: 0; }
+table.btable { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.btable th { text-align: left; font-size: 13px; font-weight: 600; color: var(--muted); padding: 8px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.btable td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.btable .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.btable .b-item { width: 36%; }
+.btable td.b-item, .btable td.b-amt { overflow-wrap: anywhere; }
+.btable .b-due { width: 16%; white-space: nowrap; }
+.btable .b-amt { width: 22%; }
+.btable .sub { font-size: 13px; color: var(--muted); }
+.btable .sub.soon { color: #f5a524; font-weight: 600; }
+.btable .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.btable .badges .trend { margin-left: 0; }
+.pill { font-size: 11.5px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); }
+.b-item-in { display: flex; align-items: center; gap: 10px; }
+.b-dots { display: flex; flex-direction: column; gap: 3px; flex: none; width: 9px; }
+.b-dots i.dot { width: 9px; height: 9px; }
+.b-dots i.dot.none { background: transparent; }
+.b-name { font-weight: 600; }
+.b-note { color: var(--muted); font-weight: 400; }
+tr.brow { cursor: pointer; }
+tr.brow:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
+tr.brow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+tr.brow.editing td { background: color-mix(in srgb, var(--accent) 14%, var(--card)); }
+tr.brow.editing td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+tr.brow.excluded td.num { opacity: .45; text-decoration: line-through; }
+tr.brow.cancelled td { opacity: .55; }
+tr.brow.cancelled .b-name { text-decoration: line-through; }
+.bgroup-head td { background: color-mix(in srgb, var(--accent) 6%, var(--card)); font-weight: 650; padding-top: 8px; padding-bottom: 8px; }
+.bg-title { display: flex; align-items: center; gap: 8px; }
+.bg-title .toggle { width: 22px; padding: 2px 4px; }
+.bg-title .more { padding: 0 6px; color: var(--muted); }
+.bgroup-head .bg-fig { font-weight: 650; }
+tr.badd td { padding: 4px 14px 8px; }
+.btable tfoot td { font-weight: 700; background: var(--total); border-bottom: 0; }
+.btable tbody:last-of-type tr:last-child td { border-bottom: 1px solid var(--line); }
+
+/* On desktop the edit sheet is a panel down the right. */
+body.desk dialog.sheet {
+  margin: 0 0 0 auto; width: min(460px, 92vw); height: 100vh; max-height: 100vh;
+  border-radius: 0; border-width: 0 0 0 1px; box-shadow: -12px 0 30px rgba(0,0,0,.3);
+}
+body.desk dialog.sheet::backdrop { background: rgba(0,0,0,.18); }
+body.desk dialog.sheet[open] { animation: panel-in .16s ease-out; }
+@keyframes panel-in { from { transform: translateX(40px); opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { body.desk dialog.sheet[open] { animation: none; } }

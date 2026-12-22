@@ -644,7 +644,7 @@ function render({ keepTyping = false } = {}) {
       tabBar()].filter(Boolean));
   } else {
     $('app').replaceChildren(...[rail(), h('div', { class: 'desk-main' },
-      h('div', { class: 'sticky-head' }, topbar(), tab === 'budget' ? sectionJump() : null),
+      h('div', { class: 'sticky-head' }, topbar(), tab === 'budget' ? budgetBar() : null),
       h('div', { class: 'content' }, deskContent())), picker].filter(Boolean));
     spyJump();
   }
@@ -870,180 +870,129 @@ function accountsCard() {
       h('tbody', {}, rows))));
 }
 
-function sectionCard(s, sIdx) {
-  const secs = S.data.sections;
+// Desktop budget: a read-only table per section. Click a row (or press Enter on it) to
+// edit that item in the side panel; ⋯ edits the section or a group.
+const COLS_KEY = 'financevault:cols';
+let budgetCols = (() => {
+  try { const c = JSON.parse(localStorage.getItem(COLS_KEY)); if (Array.isArray(c) && c.length) return c.filter((i) => i >= 0 && i < 4); } catch { /* default */ }
+  return [1, 3];
+})();
+function toggleCol(i) {
+  const set = new Set(budgetCols);
+  if (set.has(i)) { if (set.size === 1) return; set.delete(i); } else set.add(i);
+  budgetCols = [0, 1, 2, 3].filter((x) => set.has(x));
+  localStorage.setItem(COLS_KEY, JSON.stringify(budgetCols));
+  render();
+}
+let budgetFind = '';
+const findMatch = (it) => {
+  const q = budgetFind.trim().toLowerCase();
+  return !q || [it.name, it.provider, it.notes].some((x) => (x || '').toLowerCase().includes(q));
+};
+
+/** The bar under the page title on Budget: jump to a section, find an item, pick columns. */
+function budgetBar() {
+  return h('div', { class: 'budget-bar' },
+    sectionJump(),
+    h('div', { class: 'bb-tools' },
+      h('input', {
+        type: 'search', class: 'bb-find', placeholder: 'Find an item…', 'aria-label': 'Find an item', dataset: { k: 'budget-find' }, value: budgetFind,
+        oninput: (e) => { budgetFind = e.target.value; render({ keepTyping: true }); },
+      }),
+      h('span', { class: 'muted small' }, 'Show'),
+      PERIOD_LABELS.map((p, i) => h('button', {
+        class: 'col-chip' + (budgetCols.includes(i) ? ' on' : ''), 'aria-pressed': String(budgetCols.includes(i)), onclick: () => toggleCol(i),
+      }, p))));
+}
+
+function dueCell(it) {
+  const next = nextOccurrence(it.nextDue, it.freq);
+  if (!next) return h('span', { class: 'muted' }, '–');
+  const days = daysUntil(next);
+  return [h('div', {}, fmtDay(next)),
+    h('div', { class: 'sub' + (days <= 7 ? ' soon' : '') }, days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`)];
+}
+
+function amountCell(it) {
+  const amount = Number(it.amount) || 0;
+  const pc = priceChange(it);
+  const st = it.fixed ? null : statsFor(it);
+  return [
+    h('div', {}, amount ? money(amount) : '–', amount ? h('span', { class: 'muted' }, ` / ${PER_WORD[it.freq] || FREQ[it.freq].short}`) : null),
+    (it.fixed || pc || st) ? h('div', { class: 'sub badges' },
+      it.fixed ? h('span', { class: 'pill', title: 'Fixed price: counted in Spending automatically every month.' }, 'Fixed') : null,
+      pc ? h('span', { class: 'delta ' + (pc.pct > 0 ? 'up' : 'down'), title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}` },
+        `${pc.pct > 0 ? '▲' : '▼'} ${Math.abs(pc.pct).toFixed(0)}%`) : null,
+      st ? h('span', { class: 'muted', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short} `, trendBadge(st)) : null) : null];
+}
+
+const PER_WORD = { daily: 'day', weekly: 'week', fortnightly: 'fortnight', monthly: 'month', quarterly: 'quarter', halfyearly: 'half-year', yearly: 'year' };
+const editItem = (id) => { openSheet(itemSheet(id)); render(); };
+
+function sectionCard(s) {
   const groups = s.groups;
-  const hasGroups = groups.length > 0;
-  const ncols = hasGroups ? 12 : 11;
-  const move = (d) => { const j = sIdx + d; if (j < 0 || j >= secs.length) return; [secs[sIdx], secs[j]] = [secs[j], secs[sIdx]]; changed(); render(); };
-  const groupOf = (it) => (groups.some((g) => g.id === it.group) ? it.group : '');
-  const lastIndexIn = (groupId) => { let at = -1; s.items.forEach((x, i) => { if (groupOf(x) === groupId) at = i; }); return at; };
+  const cols = budgetCols;
+  const ncols = 3 + cols.length;
+  const figs = (y, cls = '') => cols.map((i) => h('td', { class: 'num ' + cls + (periods(y)[i] < 0 ? ' neg' : '') }, money(periods(y)[i])));
+  const searching = Boolean(budgetFind.trim());
+  const visible = (it) => shown(it) && findMatch(it);
 
-  const addItem = (groupId) => {
-    const it = newItem(groupId);
-    const at = lastIndexIn(groupId);
-    s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
-    const g = groups.find((x) => x.id === groupId);
-    if (g) setCollapsed(g.id, false);
-    changed(); render();
-    document.querySelector(`[data-k="it-n-${it.id}"]`)?.focus();
-  };
-
-  const detailsRow = (it) => h('tr', { class: 'details' + (groupOf(it) ? ' in-group' : '') }, h('td', { colspan: ncols },
-    h('div', { class: 'details-grid' },
-      h('label', { class: 'notes' }, 'Notes',
-        h('textarea', {
-          rows: '3', dataset: { k: `it-notes-${it.id}` }, value: it.notes || '',
-          placeholder: 'Policy number, reference, phone number, renewal notes…', onchange: commit((v) => (it.notes = v)),
-        })),
-      h('div', { class: 'history' },
-        h('div', { class: 'label' }, 'Price history'),
-        it.history?.length
-          ? h('ul', {}, [...it.history].reverse().map((p) => h('li', {},
-            `Until ${new Date(p.date).toLocaleDateString('en-AU', { dateStyle: 'medium' })}: ${money(p.amount)} ${FREQ[p.freq].label.toLowerCase()}`,
-            h('span', { class: 'muted' }, ` (${money(toYearly(p.amount, p.freq))}/yr)`),
-            h('button', {
-              class: 'icon', title: 'Remove entry', 'aria-label': 'Remove entry',
-              onclick: () => { it.history.splice(it.history.indexOf(p), 1); changed(); render(); },
-            }, '✕'))))
-          : h('p', { class: 'muted small' }, 'Changes to the amount are recorded here automatically.')),
-      loggedList(it))));
-
-  const itemRow = (it) => {
+  const row = (it) => {
     const tags = (it.tags || []).map(tagById).filter(Boolean);
-    const tag = tags[0];
-    const moveItem = (d) => {
-      const idx = s.items.indexOf(it);
-      const g = groupOf(it);
-      let j = idx + d;
-      while (j >= 0 && j < s.items.length && groupOf(s.items[j]) !== g) j += d;
-      if (j < 0 || j >= s.items.length) return;
-      [s.items[idx], s.items[j]] = [s.items[j], s.items[idx]]; changed(); render();
-    };
-    const next = nextOccurrence(it.nextDue, it.freq);
-    const pc = priceChange(it);
-    const st = it.fixed ? null : statsFor(it);
-    const open = S.open.has(it.id);
     const excl = excludedBy(it);
-    const hasDetails = Boolean(it.notes) || it.history?.length > 0 || S.data.entries.some((e) => e.item === it.id);
-    return [h('tr', { class: 'item' + (tag ? ' tagged' : '') + (groupOf(it) ? ' in-group' : '') + (excl ? ' excluded' : '') + (isCancelled(it) ? ' cancelled' : ''), title: excl ? `${excl.cancel ? 'Cancelled: not' : 'Not'} counted in totals (tag "${excl.name}")` : null, style: tag ? { '--tag': tag.color } : null },
-      h('td', { class: 'tagcell c-tag' }, tagButton(it, tags)),
-      h('td', { class: 'c-name' }, textIn(`it-n-${it.id}`, it.name, (v) => (it.name = v), { placeholder: 'Item', class: 'item-in', 'aria-label': 'Item' })),
-      h('td', { class: 'c-prov' }, textIn(`it-p-${it.id}`, it.provider, (v) => (it.provider = v), { placeholder: 'Provider', class: 'prov-in', 'aria-label': 'Provider' })),
-      h('td', { class: 'c-due', 'data-label': 'Next due' }, h('input', {
-        type: 'date', class: 'date-in' + (next && daysUntil(next) <= 7 ? ' soon' : ''), 'aria-label': 'Next due', dataset: { k: `it-d-${it.id}` },
-        value: next ? isoDate(next) : '', title: 'Next due date. It rolls forward by the frequency once it passes.',
-        onchange: commit((v) => (it.nextDue = v)),
-      })),
-      h('td', { class: 'c-amt' }, h('div', { class: 'amt-wrap' },
-        amountIn(`it-a-${it.id}`, it.amount, (v) => setAmount(it, v)),
-        pc ? h('span', {
-          class: 'delta ' + (pc.pct > 0 ? 'up' : 'down'),
-          title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}`,
-        }, `${pc.pct > 0 ? '▲' : '▼'}${Math.abs(pc.pct).toFixed(1)}%`) : null),
-        st ? h('div', { class: 'actual', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short}`, trendBadge(st)) : null),
-      h('td', { class: 'c-freq' }, freqIn(`it-f-${it.id}`, it.freq, (v) => setFreq(it, v)),
-        h('label', { class: 'fixed-tick', title: 'Fixed price: counted in Spending automatically every month. Untick for bills that vary, and log what they actually cost.' },
-          h('input', {
-            type: 'checkbox', checked: it.fixed, dataset: { k: `it-fx-${it.id}` },
-            onchange: (e) => { it.fixed = e.target.checked; it.fixedSince = it.fixed ? (it.fixedSince || today().slice(0, 7)) : ''; changed(); render(); },
-          }), 'Fixed')),
-      ...periodCells(toYearly(it.amount, it.freq)),
-      hasGroups ? h('td', { class: 'c-grp' }, h('select', {
-        class: 'grpsel', title: 'Group', 'aria-label': 'Group', dataset: { k: `it-g-${it.id}` }, value: groupOf(it),
-        onchange: commit((v) => {
-          s.items.splice(s.items.indexOf(it), 1);
-          it.group = v;
-          const at = lastIndexIn(v);
-          s.items.splice(at < 0 ? s.items.length : at + 1, 0, it);
-        }),
-      }, h('option', { value: '' }, 'No group'), groups.map((g) => h('option', { value: g.id }, g.name)))) : null,
-      h('td', { class: 'row-actions c-act' },
-        h('button', {
-          class: 'icon' + (hasDetails ? ' has' : '') + (open ? ' on' : ''), title: 'Notes, price history and logged spending', 'aria-label': 'Notes, price history and logged spending', 'aria-expanded': String(open),
-          onclick: () => { if (open) S.open.delete(it.id); else S.open.add(it.id); render(); },
-        }, '☰'),
-        h('button', { class: 'icon', title: 'Move up', 'aria-label': 'Move up', onclick: () => moveItem(-1) }, '↑'),
-        h('button', { class: 'icon', title: 'Move down', 'aria-label': 'Move down', onclick: () => moveItem(1) }, '↓'),
-        h('button', {
-          class: 'icon', title: 'Remove', 'aria-label': 'Remove item',
-          onclick: () => { if (!it.name || confirm(`Remove "${it.name}"?`)) { s.items.splice(s.items.indexOf(it), 1); changed(); render(); } },
-        }, '✕'))),
-    open ? detailsRow(it) : null];
+    const open = () => editItem(it.id);
+    return h('tr', {
+      class: 'brow' + (excl ? ' excluded' : '') + (isCancelled(it) ? ' cancelled' : '') + (S.sheet?.itemId === it.id ? ' editing' : ''),
+      tabindex: '0', title: excl ? `${excl.cancel ? 'Cancelled: not' : 'Not'} counted in totals (tag "${excl.name}")` : 'Click to edit',
+      onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
+    },
+    h('td', { class: 'b-item' }, h('div', { class: 'b-item-in' },
+      h('span', { class: 'b-dots' }, tags.length ? tags.map((t) => h('i', { class: 'dot', style: { '--tag': t.color }, title: t.name })) : h('i', { class: 'dot none' })),
+      h('div', {}, h('div', { class: 'b-name' }, it.name || 'Untitled', it.notes ? h('span', { class: 'b-note', title: it.notes }, ' ✎') : null),
+        it.provider ? h('div', { class: 'sub' }, it.provider) : null))),
+    h('td', { class: 'b-due' }, dueCell(it)),
+    h('td', { class: 'b-amt' }, amountCell(it)),
+    ...figs(countedYearly(it) || (excl ? 0 : toYearly(it.amount, it.freq)), excl ? 'muted' : ''));
   };
 
-  const ungrouped = s.items.filter((it) => !groupOf(it) && shown(it));
+  const ungrouped = s.items.filter((it) => !groupOfIn(s, it) && visible(it));
   const hiddenCount = s.items.filter((it) => !shown(it)).length;
-  const groupBlocks = groups.map((g, gIdx) => {
-    const items = s.items.filter((it) => it.group === g.id && shown(it));
+  const groupBlocks = groups.map((g) => {
+    const items = s.items.filter((it) => it.group === g.id && visible(it));
+    if (searching && !items.length) return null;
     const gy = items.reduce((sum, it) => sum + countedYearly(it), 0);
-    const moveGroup = (d) => { const j = gIdx + d; if (j < 0 || j >= groups.length) return; [groups[gIdx], groups[j]] = [groups[j], groups[gIdx]]; changed(); render(); };
-    return [
-      h('tr', { class: 'group-head' },
-        h('td', { class: 'tagcell' }),
-        h('td', { colspan: 5, class: 'c-gname' }, h('div', { class: 'group-title' },
-          h('button', {
-            class: 'icon toggle', title: isCollapsed(g.id) ? 'Expand' : 'Collapse', 'aria-expanded': String(!isCollapsed(g.id)),
-            onclick: () => { setCollapsed(g.id, !isCollapsed(g.id)); render(); },
-          }, isCollapsed(g.id) ? '▸' : '▾'),
-          h('input', { type: 'text', class: 'group-in', 'aria-label': 'Group name', dataset: { k: `g-n-${g.id}` }, value: g.name, onchange: commit((v) => (g.name = v.trim() || 'Group')) }),
-          h('span', { class: 'muted small' }, `${items.length} item${items.length === 1 ? '' : 's'}`))),
-        ...periodCells(gy),
-        hasGroups ? h('td', { class: 'c-grp' }) : null,
-        h('td', { class: 'row-actions c-act' },
-          h('button', { class: 'icon', title: 'Move group up', 'aria-label': 'Move group up', onclick: () => moveGroup(-1) }, '↑'),
-          h('button', { class: 'icon', title: 'Move group down', 'aria-label': 'Move group down', onclick: () => moveGroup(1) }, '↓'),
-          h('button', {
-            class: 'icon', title: 'Delete group', 'aria-label': 'Delete group',
-            onclick: () => {
-              if (items.length && !confirm(`Delete the "${g.name}" group? Its ${items.length} items will be kept, without a group.`)) return;
-              for (const it of items) it.group = '';
-              groups.splice(gIdx, 1); changed(); render();
-            },
-          }, '✕'))),
-      isCollapsed(g.id) ? null : [
-        items.map(itemRow),
-        h('tr', { class: 'in-group add' }, h('td', { colspan: ncols }, h('button', { class: 'link', onclick: () => addItem(g.id) }, `+ Add item to ${g.name}`))),
-      ],
-    ];
+    const gf = isCollapsed(g.id) && !searching;
+    return h('tbody', { class: 'bgroup' },
+      h('tr', { class: 'bgroup-head' },
+        h('td', { colspan: 3 }, h('div', { class: 'bg-title' },
+          h('button', { class: 'icon toggle', 'aria-expanded': String(!gf), 'aria-label': (gf ? 'Expand ' : 'Collapse ') + g.name, onclick: () => { setCollapsed(g.id, !gf); render(); } }, gf ? '▸' : '▾'),
+          h('span', { class: 'bg-name' }, g.name), h('span', { class: 'muted small' }, plural(items.length, 'item')),
+          h('button', { class: 'icon more', title: 'Rename, move or delete this group', 'aria-label': `Edit group ${g.name}`, onclick: () => openSheet(groupSheet(s.id, g.id)) }, '⋯'))),
+        ...figs(gy, 'bg-fig')),
+      gf ? null : [items.map(row),
+        searching ? null : h('tr', { class: 'badd' }, h('td', { colspan: ncols }, h('button', { class: 'link', onclick: () => phoneAddItem(s.id, g.id) }, `+ Add to ${g.name}`)))]);
   });
+  if (searching && !ungrouped.length && groupBlocks.every((b) => !b)) return null;
 
   const y = sectionYearly(s);
-  const folded = isCollapsed(s.id);
-  return h('section', { class: 'card' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
+  const folded = isCollapsed(s.id) && !searching;
+  return h('section', { class: 'card bsec' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
     h('div', { class: 'card-head' },
-      h('button', {
-        class: 'icon toggle', title: folded ? 'Expand' : 'Collapse', 'aria-expanded': String(!folded),
-        onclick: () => { setCollapsed(s.id, !folded); render(); },
-      }, folded ? '▸' : '▾'),
-      h('input', { class: 'title-in', type: 'text', 'aria-label': 'Section name', dataset: { k: `s-n-${s.id}` }, value: s.name, onchange: commit((v) => (s.name = v.trim() || 'Untitled')) }),
-      h('input', { class: 'acct-in', type: 'text', placeholder: 'Acct', title: 'Account it is paid from', 'aria-label': 'Account', dataset: { k: `s-a-${s.id}` }, value: s.account || '', onchange: commit((v) => (s.account = v.trim())) }),
-      h('span', { class: 'muted' }, `${money(y / 12)} / month · ${s.items.length - hiddenCount} item${s.items.length - hiddenCount === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} cancelled hidden` : ''}`),
+      h('button', { class: 'icon toggle', 'aria-expanded': String(!folded), 'aria-label': (folded ? 'Expand ' : 'Collapse ') + s.name, onclick: () => { setCollapsed(s.id, !folded); render(); } }, folded ? '▸' : '▾'),
+      h('h2', { class: 'bsec-name' }, s.name || 'Untitled'),
+      s.account ? h('span', { class: 'acct', title: 'Account it is paid from' }, s.account) : null,
+      h('span', { class: 'muted' }, `${money(y / 12)} / month · ${plural(s.items.length - hiddenCount, 'item')}${hiddenCount ? ` · ${hiddenCount} cancelled hidden` : ''}`),
       h('div', { class: 'spacer' }),
-      h('button', { class: 'icon', title: 'Move section up', 'aria-label': 'Move section up', onclick: () => move(-1) }, '↑'),
-      h('button', { class: 'icon', title: 'Move section down', 'aria-label': 'Move section down', onclick: () => move(1) }, '↓'),
-      h('button', {
-        class: 'icon', title: 'Delete section', 'aria-label': 'Delete section',
-        onclick: () => { if (confirm(`Delete the "${s.name}" section and its ${s.items.length} items?`)) { secs.splice(sIdx, 1); changed(); render(); } },
-      }, '🗑')),
-    folded ? null : h('div', { class: 'table-wrap' }, h('table', { class: 'sec-table' },
+      h('button', { onclick: () => phoneAddItem(s.id, '') }, '+ Add item'),
+      h('button', { class: 'icon-btn', title: 'Rename, add a group, move or delete this section', 'aria-label': `Edit section ${s.name}`, onclick: () => openSheet(sectionSheet(s.id)) }, '⋯')),
+    folded ? null : h('div', { class: 'table-wrap' }, h('table', { class: 'btable' },
       h('thead', {}, h('tr', {},
-        h('th', { class: 'tagcell' }), h('th', {}, 'Item'), h('th', {}, 'Provider'), h('th', {}, 'Next due'),
-        h('th', { class: 'num' }, 'Amount'), h('th', {}, 'Every'),
-        PERIOD_LABELS.map((p) => h('th', { class: 'num' }, p)), hasGroups ? h('th', {}, 'Group') : null, h('th'))),
-      h('tbody', {}, ungrouped.map(itemRow),
-        h('tr', { class: 'add' }, h('td', { colspan: ncols }, h('div', { class: 'add-row' },
-          h('button', { class: 'link', onclick: () => addItem('') }, '+ Add item'),
-          h('button', {
-            class: 'link',
-            onclick: () => {
-              const g = { id: uid(), name: 'New group' };
-              groups.push(g); changed(); render();
-              document.querySelector(`[data-k="g-n-${g.id}"]`)?.select();
-            },
-          }, '+ Add group')))),
-        groupBlocks,
-        h('tr', { class: 'total' }, h('td', { class: 'tagcell' }), h('td', { colspan: 5, class: 'c-gname' }, 'Total'), ...periodCells(y), hasGroups ? h('td', { class: 'c-grp' }) : null, h('td', { class: 'c-act' }))))));
+        h('th', { scope: 'col', class: 'b-item' }, 'Item'), h('th', { scope: 'col', class: 'b-due' }, 'Next due'), h('th', { scope: 'col', class: 'b-amt' }, 'Amount'),
+        cols.map((i) => h('th', { scope: 'col', class: 'num' }, PERIOD_LABELS[i])))),
+      h('tbody', {}, ungrouped.map(row),
+        !ungrouped.length && !groups.length ? h('tr', {}, h('td', { colspan: ncols, class: 'muted' }, searching ? 'No matches.' : 'No items yet. Use + Add item.')) : null),
+      groupBlocks,
+      searching ? null : h('tfoot', {}, h('tr', { class: 'total' }, h('td', { colspan: 3 }, 'Total'), ...figs(y))))));
 }
 
 // ------------------------------------------------------------ phone layout
@@ -1115,7 +1064,11 @@ function rail() {
 }
 
 function deskContent() {
-  if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionCard), addSectionBar()];
+  if (tab === 'budget') {
+    const cards = S.data.sections.map(sectionCard).filter(Boolean);
+    if (budgetFind.trim()) return cards.length ? cards : h('p', { class: 'muted' }, `Nothing matches "${budgetFind.trim()}".`);
+    return [tagLegend(), ...cards, addSectionBar()];
+  }
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
   if (tab === 'stocks') return [sharesCard()];
   return [kpis(), sharesOverview(), spendCard(), upcomingCard()];
@@ -1253,8 +1206,10 @@ function renderSheet() {
 }
 $('sheet').addEventListener('close', () => {
   const fn = S.sheetClose;
+  const wasItem = S.sheet?.itemId;
   S.sheet = null; S.sheetClose = null;
   fn?.();
+  if (wasItem && !isPhone) render();
 });
 
 const field = (label, input, hint) => h('label', { class: 'f' }, h('span', { class: 'f-label' }, label), input, hint ? h('span', { class: 'muted small' }, hint) : null);
@@ -1262,6 +1217,7 @@ const sheetIn = (k, value, set, attrs = {}) => h('input', { type: 'text', ...att
 
 function itemSheet(id) {
   return {
+    itemId: id,
     title: () => { const l = itemLoc(id); return l ? (l.it.name || 'New item') : 'Item'; },
     build: () => {
       const loc = itemLoc(id);
