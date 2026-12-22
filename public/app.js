@@ -633,14 +633,21 @@ function render({ keepTyping = false } = {}) {
   const a = document.activeElement;
   const focus = a?.dataset?.k ? { k: a.dataset.k, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
   const picker = S.tagPicker ? tagPickerEl() : null;
-  const body = isPhone ? phoneContent() : [kpis(), spendCard(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
-    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard(), sharesCard()];
   document.body.classList.toggle('phone', isPhone);
-  $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' }, body), picker,
-    isPhone && tab === 'plan' ? null : isPhone && tab === 'stocks'
-      ? h('button', { class: 'fab', title: 'Add a trade', 'aria-label': 'Add a trade', onclick: () => openTrade() }, '+')
-      : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
-    isPhone ? tabBar() : null].filter(Boolean));
+  document.body.classList.toggle('desk', !isPhone);
+  document.body.dataset.tab = tab;
+  if (isPhone) {
+    $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' }, phoneContent()), picker,
+      tab === 'plan' ? null : tab === 'stocks'
+        ? h('button', { class: 'fab', title: 'Add a trade', 'aria-label': 'Add a trade', onclick: () => openTrade() }, '+')
+        : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
+      tabBar()].filter(Boolean));
+  } else {
+    $('app').replaceChildren(...[rail(), h('div', { class: 'desk-main' },
+      h('div', { class: 'sticky-head' }, topbar(), tab === 'budget' ? sectionJump() : null),
+      h('div', { class: 'content' }, deskContent())), picker].filter(Boolean));
+    spyJump();
+  }
   if (S.sheet && $('sheet').open) renderSheet();
   pushWidget();
   updateUndoButtons();
@@ -713,6 +720,15 @@ function priceChange(it) {
 }
 
 function topbar() {
+  if (!isPhone) {
+    return h('header', { class: 'topbar' },
+      h('h1', { class: 'page-title' }, TABS.find(([k]) => k === tab)[1]),
+      h('span', { id: 'status', class: 'status ' + S.status.kind }, S.status.text),
+      h('div', { class: 'spacer' }),
+      h('span', { class: 'muted small who' }, myName()),
+      h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
+      h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'));
+  }
   return h('header', { class: 'topbar' },
     h('div', { class: 'brand' }, h('span', { class: 'lock-icon', 'aria-hidden': 'true' }), 'FinanceVault',
       APP_VERSION ? h('span', { class: 'ver', title: 'Android app version' }, 'v' + APP_VERSION) : null),
@@ -1055,6 +1071,77 @@ function phoneContent() {
   if (tab === 'stocks') return sharesPhone();
   return [kpis(), spendCard(), upcomingCard()];
 }
+
+// ---- Desktop: a slim rail of views down the left, one view at a time (the same
+// four views as the phone's tabs). Budget adds a row of section buttons.
+const NAV_ICON = {
+  overview: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
+  budget: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  plan: 'M12 3v9h9A9 9 0 1 1 12 3zM15 3.5A9 9 0 0 1 20.5 9H15z',
+  stocks: 'M3 17l6-6 4 4 8-8M15 7h6v6',
+  settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
+};
+function navIcon(k) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [a, v] of Object.entries({ width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(a, v);
+  const p = document.createElementNS(NS, 'path');
+  p.setAttribute('d', NAV_ICON[k]);
+  svg.append(p);
+  return svg;
+}
+
+function rail() {
+  const [addLabel, add] = tab === 'stocks' ? ['Add a trade', () => openTrade()] : ['Log spending', () => openLog()];
+  const btn = (k, label, onclick, on = false) => h('button', { class: 'rail-btn' + (on ? ' on' : ''), 'aria-current': on ? 'page' : null, onclick },
+    navIcon(k), h('span', {}, label));
+  return h('nav', { class: 'rail', 'aria-label': 'Views' },
+    h('span', { class: 'lock-icon rail-logo', title: 'FinanceVault', 'aria-hidden': 'true' }),
+    h('button', { class: 'rail-add', title: addLabel, 'aria-label': addLabel, onclick: add }, '+'),
+    TABS.map(([k, label]) => btn(k, label, () => setTab(k), tab === k)),
+    h('div', { class: 'spacer' }),
+    btn('settings', 'Settings', openSettings),
+    btn('lock', 'Lock', () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); }));
+}
+
+function deskContent() {
+  if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionCard), addSectionBar()];
+  if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
+  if (tab === 'stocks') return [sharesCard()];
+  return [kpis(), spendCard(), upcomingCard()];
+}
+
+function sectionJump() {
+  return h('nav', { class: 'sec-jump', 'aria-label': 'Budget sections' }, S.data.sections.map((s) =>
+    h('button', { class: 'jump', dataset: { sec: s.id }, onclick: () => {
+      const el = $(`sec-${s.id}`);
+      if (el) scrollTo({ top: el.getBoundingClientRect().top + scrollY - jumpOffset(), behavior: 'smooth' });
+    } }, s.name || 'Untitled')));
+}
+const jumpOffset = () => (document.querySelector('.desk-main .sticky-head')?.offsetHeight ?? 0) + 12;
+
+/** Highlight the section button for the section at the top of the screen. */
+function spyJump() {
+  const btns = [...document.querySelectorAll('.sec-jump .jump')];
+  if (!btns.length) return;
+  const line = jumpOffset() + 8;
+  let cur = btns[0];
+  for (const b of btns) {
+    const el = $(`sec-${b.dataset.sec}`);
+    if (el && el.getBoundingClientRect().top <= line) cur = b;
+  }
+  // At the very bottom the last sections can't reach the top: pick the last one.
+  if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = btns.at(-1);
+  for (const b of btns) b.classList.toggle('on', b === cur);
+}
+let spyQueued = false;
+addEventListener('scroll', () => {
+  if (spyQueued || isPhone || tab !== 'budget') return;
+  spyQueued = true;
+  requestAnimationFrame(() => { spyQueued = false; spyJump(); });
+}, { passive: true });
 
 function tabBar() {
   return h('nav', { class: 'tabbar', 'aria-label': 'Views' }, TABS.map(([k, label]) =>
