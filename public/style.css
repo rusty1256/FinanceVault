@@ -881,3 +881,10 @@ body.phone #reviewdlg .rv-sub { display: none; }
 .apk-link { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
 .apk-link a { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .unlock-app { text-align: center; margin-top: 4px; }
+
+/* ---------- v22: fixed-price items folded in the due card ---------- */
+.due-group { cursor: pointer; }
+.due-group td:first-child > div:first-child { color: var(--muted); }
+.due-caret { display: inline-block; width: 1em; }
+.due-fixed td:first-child { padding-left: 22px; }
+.due-fixed td { color: var(--muted); }

@@ -1829,6 +1829,7 @@ function whereCard() {
 }
 
 let dueDays = 14;
+const DUE_FIXED_KEY = 'fv:dueFixedOpen';
 function upcomingCard() {
   const list = [];
   let anyDates = false;
@@ -1847,12 +1848,25 @@ function upcomingCard() {
     h('div', { class: 'card-head' }, h('h2', {}, `Due next ${dueDays} days`), h('div', { class: 'spacer' }),
       (() => { const tot = list.reduce((t, x) => t + (Number(x.it.amount) || 0), 0); return tot > 0.005 ? h('span', { class: 'muted small' }, money(tot)) : null; })()),
     list.length
-      ? h('table', { class: 'due-table' }, h('tbody', {}, list.map(({ it, d, days }) =>
-        h('tr', { class: 'due-row', onclick: () => (isPhone ? openSheet(itemSheet(it.id)) : editItem(it.id)) },
+      ? h('table', { class: 'due-table' }, h('tbody', {}, (() => {
+        // Fixed-price items pay themselves: fold them into one row, closed unless opened.
+        const row = ({ it, d, days }) => h('tr', { class: 'due-row' + (it.fixed ? ' due-fixed' : ''), onclick: () => (isPhone ? openSheet(itemSheet(it.id)) : editItem(it.id)) },
           h('td', {}, h('div', {}, it.name || 'Untitled'),
-            h('div', { class: 'due-sub' + (days <= 3 ? ' soon' : '') }, dots([`${fmtDay(d)} · ${when(days)}`,
+            h('div', { class: 'due-sub' + (days <= 3 && !it.fixed ? ' soon' : '') }, dots([`${fmtDay(d)} · ${when(days)}`,
               it.fixed ? 'paid automatically' : null, paidFor(it, isoDate(d)) ? 'logged' : null]))),
-          h('td', { class: 'num' }, money(Number(it.amount) || 0))))))
+          h('td', { class: 'num' }, money(Number(it.amount) || 0)));
+        const manual = list.filter((x) => !x.it.fixed), fixed = list.filter((x) => x.it.fixed);
+        const open = localStorage.getItem(DUE_FIXED_KEY) === '1';
+        const toggle = () => { localStorage.setItem(DUE_FIXED_KEY, open ? '0' : '1'); render(); };
+        return [
+          manual.map(row),
+          !manual.length ? h('tr', {}, h('td', { colspan: '2', class: 'muted small' }, 'Nothing to pay yourself.')) : null,
+          fixed.length ? h('tr', { class: 'due-row due-group', tabindex: '0', 'aria-expanded': String(open), onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
+            h('td', {}, h('div', {}, h('span', { class: 'due-caret' }, open ? '▾ ' : '▸ '), `Fixed price · ${plural(fixed.length, 'item')}`),
+              h('div', { class: 'due-sub' }, 'Paid automatically')),
+            h('td', { class: 'num muted' }, money(fixed.reduce((t, x) => t + (Number(x.it.amount) || 0), 0)))) : null,
+          open ? fixed.map(row) : null];
+      })()))
       : h('p', { class: 'muted small pad' }, anyDates ? `Nothing due in the next ${dueDays} days.` : 'Give a bill a "Next due" date and it shows here.'),
     anyDates ? h('div', { class: 'card-foot' }, h('button', { class: 'link small', onclick: () => { dueDays = other; render(); } }, `Show the next ${other} days`)) : null);
 }
