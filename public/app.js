@@ -1061,7 +1061,7 @@ function setTab(t) {
 function phoneContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
-  if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard()];
+  if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard(), taxCard()];
   return overviewCards();
 }
 
@@ -1118,7 +1118,7 @@ function deskContent() {
     return [...cards, addSectionBar()];
   }
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
-  if (tab === 'stocks') return [sharesCard(), dividendCard(), valueCard()];
+  if (tab === 'stocks') return [sharesCard(), dividendCard(), valueCard(), taxCard()];
   return overviewCards();
 }
 
@@ -2025,7 +2025,7 @@ function dividendSuggestions() {
 }
 
 const perShare = (p) => '$' + p.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
-const addSuggestedDiv = (d) => d.x.divs.push({ id: uid(), date: d.ex, amount: d.amount, note: `${fmtUnits(d.units)} × ${perShare(d.per)} (ex-dividend date)` });
+const addSuggestedDiv = (d) => d.x.divs.push({ id: uid(), date: d.ex, amount: d.amount, note: `${fmtUnits(d.units)} × ${perShare(d.per)} (ex-dividend date)`, ...(d.x.franked != null ? { franked: d.x.franked } : {}) });
 
 function dividendCard() {
   const list = dividendSuggestions();
@@ -2212,7 +2212,7 @@ function sharesPhone() {
 // The add-a-trade form keeps what's typed here, so a refresh mid-typing doesn't lose it.
 const tradeDraft = (code = '') => ({ code, kind: 'buy', date: today(), units: '', price: '', fee: '', error: '' });
 let draft = tradeDraft();
-let divDraft = { date: today(), amount: '', note: '', error: '' };
+let divDraft = { date: today(), amount: '', franked: '', note: '', error: '' };
 const draftIn = (k, obj, key, attrs = {}) => h('input', {
   type: 'text', ...attrs, dataset: { k }, value: obj[key] ?? '', oninput: (e) => { obj[key] = e.target.value; },
 });
@@ -2312,14 +2312,16 @@ function holdingSheet(id) {
         h('div', { class: 'history' },
           h('div', { class: 'label' }, 'Dividends'),
           divs.length ? h('ul', { class: 'sh-list' }, divs.map((v) => h('li', {},
-            h('span', {}, `${fmtYmd(v.date)} · ${money(v.amount)}`, v.note ? h('span', { class: 'muted' }, ` · ${v.note}`) : null),
+            h('span', {}, `${fmtYmd(v.date)} · ${money(v.amount)}`, v.franked != null ? h('span', { class: 'muted' }, ` · ${v.franked}% franked`) : null, v.note ? h('span', { class: 'muted' }, ` · ${v.note}`) : null),
             h('button', { class: 'icon', 'aria-label': 'Remove dividend', onclick: del(x.divs, v, 'dividend') }, '✕')))) : null,
           adding === 'div'
             ? h('div', { class: 'sh-add' },
               h('div', { class: 'f-row' },
                 field('Paid on', h('input', { type: 'date', dataset: { k: 'dv-date' }, value: divDraft.date, max: today(), oninput: (e) => { divDraft.date = e.target.value; } })),
                 field('Amount', draftIn('dv-amt', divDraft, 'amount', { inputmode: 'decimal', placeholder: '0.00' }))),
-              field('Note', draftIn('dv-note', divDraft, 'note', { placeholder: 'e.g. reinvested, franked', autocomplete: 'off' })),
+              h('div', { class: 'f-row' },
+                field('Franked %', draftIn('dv-frank', divDraft, 'franked', { inputmode: 'numeric', placeholder: x.franked != null ? String(x.franked) : 'e.g. 100' }), 'On your dividend statement'),
+                field('Note', draftIn('dv-note', divDraft, 'note', { placeholder: 'e.g. reinvested', autocomplete: 'off' }))),
               divDraft.error ? h('p', { class: 'neg small' }, divDraft.error) : null,
               h('div', { class: 'sheet-actions' },
                 h('button', {
@@ -2327,8 +2329,10 @@ function holdingSheet(id) {
                     const amount = num(divDraft.amount);
                     divDraft.error = amount > 0 ? '' : 'Enter the amount paid.';
                     if (divDraft.error) { renderSheet(); return; }
-                    x.divs.push({ id: uid(), date: divDraft.date || today(), amount: Math.round(amount * 100) / 100, note: divDraft.note.trim() });
-                    divDraft = { date: today(), amount: '', note: '', error: '' };
+                    const fr = String(divDraft.franked ?? '').trim() === '' ? x.franked : Math.min(100, num(divDraft.franked));
+                    x.divs.push({ id: uid(), date: divDraft.date || today(), amount: Math.round(amount * 100) / 100, note: divDraft.note.trim(), ...(fr != null ? { franked: fr } : {}) });
+                    if (fr != null) x.franked = fr;
+                    divDraft = { date: today(), amount: '', franked: '', note: '', error: '' };
                     adding = ''; changed(); render();
                   },
                 }, 'Save dividend'),
@@ -2808,6 +2812,198 @@ function backupHealthCard(card) {
   return card('Backup health', 'Checked when you open this page. Only times and counts are read; nothing is decrypted.', server, mirror, dl);
 }
 
+// ---- Tax time: a July–June summary of dividends (with franking), capital gains and spending.
+// Not tax advice: first in, first out decides which shares were sold, and franking credits use the 30% company rate.
+
+const COMPANY_TAX = 0.3;
+/** The financial year a date falls in, named by the year it ends: 2026-03-01 → 2026 (2025–26). */
+const fyOf = (iso) => +iso.slice(0, 4) + (+iso.slice(5, 7) >= 7 ? 1 : 0);
+const fyLabel = (y) => `${y - 1}–${String(y).slice(2)}`;
+const fyRange = (y) => [`${y - 1}-07-01`, `${y}-06-30`];
+const creditOf = (v) => (v.franked > 0 ? v.amount * (Math.min(100, v.franked) / 100) * (COMPANY_TAX / (1 - COMPANY_TAX)) : 0);
+
+/** Sales matched to the parcels they came from, oldest parcel first. */
+function cgtEvents(x) {
+  const parcels = [];
+  const out = [];
+  for (const t of tradesInOrder(x)) {
+    const u = Math.max(0, t.units);
+    if (!u) continue;
+    if (t.kind === 'buy') { parcels.push({ date: t.date, units: u, per: (u * t.price + t.fee) / u }); continue; }
+    let left = u;
+    const per = (u * t.price - t.fee) / u;
+    while (left > 1e-9 && parcels.length) {
+      const p = parcels[0];
+      const n = Math.min(left, p.units);
+      const year = new Date(+p.date.slice(0, 4) + 1, +p.date.slice(5, 7) - 1, +p.date.slice(8, 10));
+      const discount = t.date > isoDate(year); // held for at least 12 months (not counting the days bought and sold)
+      out.push({ x, sold: t.date, bought: p.date, units: n, proceeds: n * per, cost: n * p.per, gain: n * per - n * p.per, discount });
+      p.units -= n; left -= n;
+      if (p.units < 1e-9) parcels.shift();
+    }
+  }
+  return out;
+}
+
+function taxYear(y) {
+  const [from, to] = fyRange(y);
+  const inYear = (d) => d >= from && d <= to;
+  const divs = S.data.shares.flatMap((x) => x.divs.filter((v) => inYear(v.date)).map((v) => ({ x, v })))
+    .sort((a, b) => a.v.date.localeCompare(b.v.date));
+  const d = { cash: 0, franked: 0, unfranked: 0, credits: 0, unknown: 0 };
+  for (const { v } of divs) {
+    const f = v.franked == null ? null : Math.min(100, Math.max(0, v.franked)) / 100;
+    d.cash += v.amount;
+    if (f == null) d.unknown++;
+    d.franked += v.amount * (f ?? 0);
+    d.unfranked += v.amount * (1 - (f ?? 0));
+    d.credits += creditOf(v);
+  }
+  const sales = S.data.shares.flatMap(cgtEvents).filter((e) => inYear(e.sold)).sort((a, b) => a.sold.localeCompare(b.sold));
+  const disc = sales.filter((e) => e.gain > 0 && e.discount).reduce((t, e) => t + e.gain, 0);
+  const other = sales.filter((e) => e.gain > 0 && !e.discount).reduce((t, e) => t + e.gain, 0);
+  const losses = sales.filter((e) => e.gain < 0).reduce((t, e) => t - e.gain, 0);
+  // Losses come off gains that get no discount first, then the discount applies to what's left.
+  const otherNet = Math.max(0, other - losses);
+  const lossLeft = Math.max(0, losses - other);
+  const discNet = Math.max(0, disc - lossLeft);
+  const cg = { gross: disc + other, disc, other, losses, net: otherNet + discNet / 2, carried: Math.max(0, lossLeft - disc) };
+  // Spending in the year, by section and by tag.
+  const months = [];
+  for (let k = from.slice(0, 7); k <= to.slice(0, 7); k = shiftMonth(k, 1)) months.push(k);
+  const bySec = new Map();
+  let spent = 0;
+  for (const k of months) { const m = monthSpend(k); spent += m.total; for (const [sid, v] of m.bySec) bySec.set(sid, (bySec.get(sid) || 0) + v); }
+  const byTag = new Map();
+  for (const e of S.data.entries) {
+    if (!inYear(e.date)) continue;
+    const { it } = entryLoc(e);
+    for (const tid of it?.tags || []) byTag.set(tid, (byTag.get(tid) || 0) + amt(e));
+  }
+  return { y, from, to, divs, d, sales, cg, spent, bySec, byTag, partial: to > today() };
+}
+
+const taxYears = () => {
+  const ys = new Set([fyOf(today())]);
+  for (const x of S.data.shares) { for (const t of x.trades) ys.add(fyOf(t.date)); for (const v of x.divs) ys.add(fyOf(v.date)); }
+  for (const e of S.data.entries) ys.add(fyOf(e.date));
+  return [...ys].sort((a, b) => b - a);
+};
+let taxY = null;
+
+function taxDialog() {
+  let d = $('taxdlg');
+  if (!d) {
+    d = h('dialog', { id: 'taxdlg', class: 'wide-dlg' },
+      h('form', { method: 'dialog', class: 'dialog-head' }, h('h2', {}, 'Tax time'), h('button', { class: 'icon', 'aria-label': 'Close' }, '✕')),
+      h('div', { id: 'tax-body' }));
+    document.body.append(d);
+  }
+  return d;
+}
+/** The year just finished until October (return time), then the current one. */
+const defaultTaxYear = () => { const now = today(); return +now.slice(5, 7) >= 7 && +now.slice(5, 7) <= 10 ? fyOf(now) - 1 : fyOf(now); };
+function openTaxReport() {
+  taxY ??= defaultTaxYear();
+  renderTax();
+  taxDialog().showModal();
+}
+
+function taxCsv(r) {
+  const q = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const n = (v) => (Math.round(v * 100) / 100).toFixed(2);
+  const rows = [[`FinanceVault tax summary ${fyLabel(r.y)} (${r.from} to ${r.to})`], [],
+    ['Dividends'], ['Paid', 'Code', 'Cash', 'Franked %', 'Franking credit', 'Note'],
+    ...r.divs.map(({ x, v }) => [v.date, x.code, n(v.amount), v.franked ?? '', n(creditOf(v)), v.note]),
+    ['Unfranked amount (11S)', '', n(r.d.unfranked)], ['Franked amount (11T)', '', n(r.d.franked)], ['Franking credits (11U)', '', n(r.d.credits)], [],
+    ['Capital gains (first in, first out)'], ['Sold', 'Code', 'Bought', 'Units', 'Proceeds', 'Cost base', 'Gain', 'Held 12 months+'],
+    ...r.sales.map((e) => [e.sold, e.x.code, e.bought, e.units, n(e.proceeds), n(e.cost), n(e.gain), e.discount ? 'yes' : 'no']),
+    ['Total capital gains (18H)', '', n(r.cg.gross)], ['Capital losses', '', n(r.cg.losses)], ['Net capital gain (18A)', '', n(r.cg.net)], ['Losses carried forward (18V)', '', n(r.cg.carried)], [],
+    ['Spending by section'], ...S.data.sections.map((s) => [s.name, n(r.bySec.get(s.id) || 0)]), ['Total', n(r.spent)], [],
+    ['Logged spending by tag'], ...S.data.tags.filter((t) => r.byTag.get(t.id)).map((t) => [t.name, n(r.byTag.get(t.id))])];
+  return rows.map((row) => row.map(q).join(',')).join('\n');
+}
+
+function renderTax() {
+  const body = $('tax-body') || (taxDialog(), $('tax-body'));
+  const r = taxYear(taxY);
+  const row = (label, value, hint) => h('div', { class: 'tax-sum-row' }, h('span', {}, label, hint ? h('span', { class: 'muted small' }, ` ${hint}`) : null), h('strong', {}, value));
+  const frankIn = (x, v) => h('input', {
+    type: 'number', min: '0', max: '100', step: '1', class: 'narrow', 'aria-label': `Franked % for ${x.code} on ${fmtYmd(v.date)}`,
+    value: v.franked ?? '', placeholder: '?',
+    onchange: (e) => {
+      const f = e.target.value === '' ? null : Math.min(100, Math.max(0, Number(e.target.value) || 0));
+      if (f == null) delete v.franked; else { v.franked = f; x.franked = f; }
+      changed(); render(); renderTax();
+    },
+  });
+  body.replaceChildren(
+    h('div', { class: 'bank-bar' },
+      h('label', { class: 'inline' }, 'Financial year ', h('select', { 'aria-label': 'Financial year', value: String(taxY), onchange: (e) => { taxY = +e.target.value; renderTax(); } },
+        taxYears().map((y) => h('option', { value: String(y) }, `${fyLabel(y)}${y === fyOf(today()) ? ' (so far)' : ''}`)))),
+      h('span', { class: 'muted small' }, `1 Jul ${r.y - 1} to 30 Jun ${r.y}`),
+      h('div', { class: 'spacer' }),
+      h('button', { onclick: () => download(`financevault-tax-${fyLabel(r.y)}.csv`, taxCsv(r), 'text/csv') }, 'Download CSV')),
+    h('div', { class: 'tax-body-scroll' },
+      h('p', { class: 'muted small tax-note' }, 'A summary to help with your return, not tax advice. Shares sold are matched to the ones bought first, and franking credits use the 30% company tax rate. Check it with your accountant or the ATO.'),
+
+      h('section', { class: 'tax-sec' },
+        h('h3', {}, 'Dividends'),
+        r.divs.length ? [
+          h('div', { class: 'tax-sums' },
+            row('Unfranked amount', money(r.d.unfranked), '(item 11, label S)'),
+            row('Franked amount', money(r.d.franked), '(11T)'),
+            row('Franking credits', money(r.d.credits), '(11U)'),
+            row('Cash received', money(r.d.cash))),
+          r.d.unknown ? h('p', { class: 'small tax-warn' }, `${plural(r.d.unknown, 'dividend')} without a franked % (counted as unfranked). Your dividend statements show it; fill it in below.`) : null,
+          h('div', { class: 'table-wrap' }, h('table', { class: 'tax-table' },
+            h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Paid'), h('th', { scope: 'col' }, 'Code'), h('th', { scope: 'col', class: 'num' }, 'Cash'),
+              h('th', { scope: 'col', class: 'num' }, 'Franked %'), h('th', { scope: 'col', class: 'num' }, 'Credit'), h('th', { scope: 'col' }, 'Note'))),
+            h('tbody', {}, r.divs.map(({ x, v }) => h('tr', { class: v.franked == null ? 'unknown' : '' },
+              h('td', { class: 'nowrap' }, fmtYmd(v.date)), h('td', {}, x.code), h('td', { class: 'num' }, money(v.amount)),
+              h('td', { class: 'num' }, frankIn(x, v)), h('td', { class: 'num' }, money(creditOf(v))), h('td', { class: 'muted small' }, v.note)))))),
+          h('p', { class: 'muted small' }, 'Dividends added from the suggestions are dated at the ex-dividend date; the payment can land a few weeks later, sometimes in the next year.'),
+        ] : h('p', { class: 'muted small' }, 'No dividends recorded in this year.')),
+
+      h('section', { class: 'tax-sec' },
+        h('h3', {}, 'Capital gains'),
+        r.sales.length ? [
+          h('div', { class: 'tax-sums' },
+            row('Total capital gains', money(r.cg.gross), '(item 18, label H)'),
+            row('Capital losses', money(r.cg.losses)),
+            row('Net capital gain', money(r.cg.net), '(18A)'),
+            r.cg.carried ? row('Losses to carry forward', money(r.cg.carried), '(18V)') : null),
+          h('p', { class: 'muted small' }, 'Losses come off gains first; then gains on shares held at least 12 months are halved. Losses from earlier years aren\'t included.'),
+          h('div', { class: 'table-wrap' }, h('table', { class: 'tax-table' },
+            h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Sold'), h('th', { scope: 'col' }, 'Code'), h('th', { scope: 'col' }, 'Bought'), h('th', { scope: 'col', class: 'num' }, 'Units'),
+              h('th', { scope: 'col', class: 'num' }, 'Proceeds'), h('th', { scope: 'col', class: 'num' }, 'Cost base'), h('th', { scope: 'col', class: 'num' }, 'Gain'), h('th', { scope: 'col' }, '12 months+'))),
+            h('tbody', {}, r.sales.map((e) => h('tr', {},
+              h('td', { class: 'nowrap' }, fmtYmd(e.sold)), h('td', {}, e.x.code), h('td', { class: 'nowrap' }, fmtYmd(e.bought)), h('td', { class: 'num' }, fmtUnits(e.units)),
+              h('td', { class: 'num' }, money(e.proceeds)), h('td', { class: 'num' }, money(e.cost)),
+              h('td', { class: 'num ' + gainCls(e.gain) }, signed(e.gain)), h('td', {}, e.discount ? 'Yes, discount' : 'No')))))),
+        ] : h('p', { class: 'muted small' }, 'No shares sold in this year.')),
+
+      h('section', { class: 'tax-sec' },
+        h('h3', {}, `Spending${r.partial ? ' so far' : ''}`),
+        h('div', { class: 'tax-cols' },
+          h('div', { class: 'tax-sums' }, S.data.sections.filter((s) => (r.bySec.get(s.id) || 0) > 0.005).map((s) => row(s.name || 'Untitled', money(r.bySec.get(s.id)))),
+            row('Total', money(r.spent))),
+          S.data.tags.some((t) => r.byTag.get(t.id))
+            ? h('div', { class: 'tax-sums' }, h('div', { class: 'muted small' }, 'Logged spending by tag, e.g. a "Work" or "Tax deductible" tag'),
+              S.data.tags.filter((t) => r.byTag.get(t.id)).map((t) => row(t.name, money(r.byTag.get(t.id)))))
+            : h('p', { class: 'muted small' }, 'Tip: tag items such as work expenses or donations, and their logged spending is totalled here.')))));
+}
+
+function taxCard() {
+  if (!S.data.shares.length) return null;
+  const r = taxYear(taxY ?? defaultTaxYear());
+  return h('section', { class: 'card', id: 'card-tax' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Tax time'), h('span', { class: 'muted small' }, fyLabel(r.y) + (r.partial ? ' so far' : '')),
+      h('div', { class: 'spacer' }), h('button', { onclick: openTaxReport }, 'Open tax report')),
+    h('p', { class: 'pad small' }, dots([`Dividends ${r.d.cash ? money(r.d.cash) : '$0'}`, `franking credits ${r.d.credits ? money(r.d.credits) : '$0'}`, r.sales.length ? `net capital gain ${money(r.cg.net)}` : 'no shares sold']).join(''),
+      r.d.unknown ? h('span', { class: 'tax-warn' }, ` · ${plural(r.d.unknown, 'dividend')} without a franked %`) : null));
+}
+
 const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
 let setPane = 'signin';
 /** This server's build (from /api/about): version, commit, built, sharePrices. */
@@ -3068,6 +3264,8 @@ function renderSettings() {
         h('div', { class: 'btn-row' }, h('button', { class: 'primary', onclick: () => { $('settings').close(); openBankImport(); } }, 'Import a statement'))),
       card('Import from a spreadsheet', 'Copy cells from Excel or Google Sheets and paste them here. This replaces your budget; logged spending is kept.',
         paste, h('div', { class: 'btn-row' }, h('button', { onclick: importPaste }, 'Import and replace')), msg('import-msg')),
+      card('Tax time', 'A July–June summary of dividends and franking credits, capital gains and spending, for your tax return.',
+        h('div', { class: 'btn-row' }, h('button', { onclick: () => { $('settings').close(); openTaxReport(); } }, 'Open tax report'))),
       card('Export', 'A spreadsheet file of every item and its amounts. The file is not encrypted.',
         h('div', { class: 'btn-row' }, h('button', { onclick: exportCsv }, 'Export CSV')))],
 

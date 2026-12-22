@@ -437,7 +437,10 @@ function migrateShares(d) {
       v.date = okDate(v.date);
       v.amount = num(v.amount);
       v.note ??= '';
+      if (v.franked != null) { const f = Number(v.franked); if (Number.isFinite(f)) v.franked = Math.min(100, Math.max(0, f)); else delete v.franked; }
     }
+    // The franked % last used for this holding's dividends (most are the same every time).
+    if (x.franked != null) { const f = Number(x.franked); if (Number.isFinite(f)) x.franked = Math.min(100, Math.max(0, f)); else delete x.franked; }
   }
 }
 
