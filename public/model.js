@@ -96,7 +96,7 @@ const pad = (n) => String(n).padStart(2, '0');
 export const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => isoDate(new Date());
 
-function addPeriod(d, freq, anchorDay) {
+export function addPeriod(d, freq, anchorDay) {
   const months = { monthly: 1, quarterly: 3, halfyearly: 6, yearly: 12 }[freq];
   if (!months) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + ({ daily: 1, fortnightly: 14 }[freq] || 7));
   const y = d.getFullYear();

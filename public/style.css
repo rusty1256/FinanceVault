@@ -747,3 +747,8 @@ dialog.wide-dlg[open] { display: flex; flex-direction: column; }
 .bank-table tr:not(.on) td:nth-child(-n+4) { color: var(--muted); }
 .bank-table tr.dup td { opacity: .6; }
 .bank-table input[type=checkbox] { width: 18px; height: 18px; }
+
+/* ---------- v15: bill reminders (Settings, in the Android app) ---------- */
+.remind-pick { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; padding: 8px 2px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 4px 0 8px; }
+.remind-pick label { display: flex; align-items: baseline; gap: 8px; }
+.remind-next { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }

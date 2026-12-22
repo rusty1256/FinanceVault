@@ -3,7 +3,7 @@ import {
 } from './crypto.js';
 import {
   FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
-  nextOccurrence, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD, fixedMonthly,
+  nextOccurrence, addPeriod, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD, fixedMonthly,
   cleanCode, newHolding, holdingStats, tradesInOrder,
 } from './model.js';
 
@@ -651,6 +651,7 @@ function render({ keepTyping = false } = {}) {
   }
   if (S.sheet && $('sheet').open) renderSheet();
   pushWidget();
+  pushReminders();
   updateUndoButtons();
   positionTagPicker();
   if (focus) {
@@ -1610,6 +1611,115 @@ function pushWidget() {
   if (json === widgetSent) return;
   widgetSent = json;
   try { APP.sharesSummary(json); } catch { /* older app */ }
+}
+
+// ------------------------------------------------------------ bill reminders
+//
+// Only in the Android app (bridge version 5). Which bills to be reminded about, and
+// when, is a choice for each phone, kept in localStorage. The app can't work out due
+// dates itself (the vault is encrypted), so the page hands it the next few months of
+// them whenever something changes, as it does for the widget.
+
+const REMIND_KEY = 'financevault:remind';
+const REMIND_DEFAULT = { on: false, which: 'manual', picked: [], days: 1, again: true, hour: 9, amounts: true };
+const remindCapable = typeof APP?.billReminders === 'function';
+const remindPrefs = () => {
+  try { return { ...REMIND_DEFAULT, ...JSON.parse(localStorage.getItem(REMIND_KEY) || '{}') }; } catch { return { ...REMIND_DEFAULT }; }
+};
+const REMIND_WHICH = [
+  ['manual', 'Bills I pay myself (a due date, not fixed price)'],
+  ['dated', 'Every bill with a due date'],
+  ['pick', 'Only the ones I choose'],
+];
+const REMIND_DAYS = [[0, 'On the day it\'s due'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [7, 'A week before']];
+const REMIND_AHEAD = 120; // days of due dates handed to the app each time
+/** Bills that can have a reminder: a due date, not cancelled, not daily. */
+const remindable = () => S.data.sections.flatMap((s) => s.items.filter((it) => it.nextDue && it.freq !== 'daily' && !isCancelled(it)).map((it) => ({ s, it })));
+function remindItems(p) {
+  return remindable().filter(({ it }) => (p.which === 'manual' ? !it.fixed : p.which === 'pick' ? p.picked.includes(it.id) : true));
+}
+/** Already logged in Spending in the run-up to this due date, so no need to remind. */
+function paidFor(it, due) {
+  const w = { weekly: 6, fortnightly: 13 }[it.freq] ?? 20;
+  const from = isoDate(new Date(+due.slice(0, 4), +due.slice(5, 7) - 1, +due.slice(8, 10) - w));
+  return S.data.entries.some((e) => e.item === it.id && e.date >= from && e.date <= due);
+}
+const shiftDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+/** The reminders to hand to the app: { key, name, due, amount, on: [days to remind] }. */
+function remindList(p = remindPrefs()) {
+  const t = new Date();
+  t.setHours(0, 0, 0, 0);
+  const end = shiftDays(t, REMIND_AHEAD);
+  const out = [];
+  for (const { it } of remindItems(p)) {
+    const anchor = +it.nextDue.slice(8, 10);
+    let d = nextOccurrence(it.nextDue, it.freq);
+    for (let i = 0; d && d <= end && i < 60; i++, d = addPeriod(d, it.freq, anchor)) {
+      const due = isoDate(d);
+      if (paidFor(it, due)) continue;
+      const on = new Set([isoDate(shiftDays(d, -p.days))]);
+      if (p.again) on.add(due);
+      out.push({ key: `${it.id}:${due}`, name: it.name || 'Untitled', due, amount: Math.round((Number(it.amount) || 0) * 100) / 100, on: [...on] });
+    }
+  }
+  return out.sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0)).slice(0, 400);
+}
+let remindSent = '';
+function pushReminders() {
+  if (!remindCapable || !S.data) return;
+  const p = remindPrefs();
+  const json = JSON.stringify({ on: p.on, hour: p.hour, amounts: p.amounts, bills: p.on ? remindList(p) : [] });
+  if (json === remindSent) return;
+  remindSent = json;
+  try { APP.billReminders(json); } catch { /* older app */ }
+}
+const remindAllowed = () => { try { return JSON.parse(APP.remindStatus()).allowed !== false; } catch { return true; } };
+// The app calls this after Android's "Allow notifications?" question is answered.
+window.FinanceVaultRemindChanged = () => { if ($('settings').open) renderSettings(); };
+
+function remindCard(card, row) {
+  if (!remindCapable) {
+    return card('Bill reminders', APP
+      ? 'Update the FinanceVault app on this phone to get reminders when a bill is due.'
+      : 'Open FinanceVault in the Android app to get a notification on your phone when a bill is due.');
+  }
+  const p = remindPrefs();
+  const save = (patch) => { localStorage.setItem(REMIND_KEY, JSON.stringify({ ...remindPrefs(), ...patch })); pushReminders(); renderSettings(); };
+  const sel = (label, value, options, onchange) => h('select', { 'aria-label': label, value: String(value), onchange: (e) => onchange(e.target.value) },
+    options.map(([k, text]) => h('option', { value: String(k) }, text)));
+  const kids = [row('Remind me on this phone', 'A notification when a bill is coming up. To do this, the names, dates and amounts of those bills are kept on this phone.',
+    h('input', { type: 'checkbox', class: 'switch', id: 'remind-on', 'aria-label': 'Bill reminders', checked: p.on, onchange: (e) => save({ on: e.target.checked }) }))];
+  if (p.on) {
+    if (!remindAllowed()) {
+      kids.push(h('div', { class: 'update-row' }, h('span', {}, 'Notifications are turned off for FinanceVault on this phone.'),
+        h('button', { class: 'primary', onclick: () => APP.openNotifySettings?.() }, 'Turn them on')));
+    }
+    kids.push(row('Which bills', 'Fixed-price bills are usually paid automatically, so by default they don\'t get a reminder.',
+      sel('Which bills', p.which, REMIND_WHICH, (v) => save({ which: v }))));
+    if (p.which === 'pick') {
+      const list = remindable();
+      kids.push(list.length
+        ? h('div', { class: 'remind-pick' }, list.map(({ s, it }) => h('label', { class: 'inline' },
+          h('input', { type: 'checkbox', checked: p.picked.includes(it.id), onchange: (e) => save({ picked: e.target.checked ? [...p.picked, it.id] : p.picked.filter((x) => x !== it.id) }) }),
+          h('span', {}, it.name || 'Untitled'), h('span', { class: 'muted small' }, `${s.name}${it.fixed ? ' · fixed' : ''}`))))
+        : h('p', { class: 'set-desc' }, 'No bills have a due date yet. Set one in the budget.'));
+    }
+    kids.push(
+      row('When', null, sel('When', p.days, REMIND_DAYS, (v) => save({ days: +v }))),
+      p.days ? row('Again on the day', 'A second reminder on the day it\'s due.',
+        h('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Again on the day', checked: p.again, onchange: (e) => save({ again: e.target.checked }) })) : null,
+      row('Time', null, sel('Time', p.hour, Array.from({ length: 16 }, (_, i) => [i + 6, new Date(2000, 0, 1, i + 6).toLocaleTimeString('en-AU', { hour: 'numeric' })]), (v) => save({ hour: +v }))),
+      row('Show amounts', 'Off shows only the bill\'s name, for example on the lock screen.',
+        h('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Show amounts', checked: p.amounts, onchange: (e) => save({ amounts: e.target.checked }) })));
+    const next = remindList(p).slice(0, 4);
+    kids.push(h('div', { class: 'set-subtitle' }, 'Coming up'),
+      next.length
+        ? h('ul', { class: 'remind-next' }, next.map((b) => h('li', {}, h('span', {}, b.name), h('span', { class: 'muted small' },
+          ` · due ${fmtYmd(b.due)}${p.amounts && b.amount ? ` · ${money(b.amount)}` : ''}`))))
+        : h('p', { class: 'set-desc' }, 'Nothing in the next few months. Bills already logged in Spending are left out.'),
+      h('div', { class: 'btn-row' }, h('button', { onclick: () => APP.testReminder?.() }, 'Send a test reminder')));
+  }
+  return card('Bill reminders', null, ...kids);
 }
 
 function quotesLine() {
@@ -2689,7 +2799,8 @@ function renderSettings() {
             onchange: (e) => localStorage.setItem(START_KEY, e.target.value),
           }, START_OPTIONS.map(([k, label]) => h('option', { value: k }, label)))),
         row('Show cancelled items', 'Show items with a Cancelled tag in the budget. They are never counted in totals.',
-          h('input', { type: 'checkbox', class: 'switch', id: 'show-cancelled', 'aria-label': 'Show cancelled items', checked: showCancelled, onchange: (e) => { setShowCancelled(e.target.checked); render(); } })))],
+          h('input', { type: 'checkbox', class: 'switch', id: 'show-cancelled', 'aria-label': 'Show cancelled items', checked: showCancelled, onchange: (e) => { setShowCancelled(e.target.checked); render(); } }))),
+      remindCard(card, row)],
 
     tags: () => [
       card(null, 'Colour-code items. "Leave out of totals" keeps an item visible but stops it counting. "Cancelled" also hides it.',
