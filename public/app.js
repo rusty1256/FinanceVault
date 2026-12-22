@@ -2251,6 +2251,7 @@ function spendCard() {
         h('button', { class: 'icon', 'aria-label': 'Next month', onclick: () => { S.month = shiftMonth(key, 1); render(); } }, '▶'),
         isNow ? null : h('button', { class: 'link', onclick: () => { S.month = today().slice(0, 7); render(); } }, 'This month')),
       h('div', { class: 'spacer' }),
+      isPhone ? null : h('button', { onclick: () => openBankImport() }, 'Import statement'),
       h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
     h('div', { class: 'spend-body' },
       h('div', { class: 'sp-row total' },
@@ -2713,6 +2714,8 @@ function renderSettings() {
     },
 
     data: () => [
+      card('Import a bank statement', 'Log spending from your bank\'s CSV export. Payments are matched to your budget items, and you check them before anything is logged.',
+        h('div', { class: 'btn-row' }, h('button', { class: 'primary', onclick: () => { $('settings').close(); openBankImport(); } }, 'Import a statement'))),
       card('Import from a spreadsheet', 'Copy cells from Excel or Google Sheets and paste them here. This replaces your budget; logged spending is kept.',
         paste, h('div', { class: 'btn-row' }, h('button', { onclick: importPaste }, 'Import and replace')), msg('import-msg')),
       card('Export', 'A spreadsheet file of every item and its amounts. The file is not encrypted.',
@@ -2751,6 +2754,227 @@ function renderSettings() {
       h('button', { class: 'set-tab' + (setPane === k ? ' on' : ''), 'aria-current': setPane === k ? 'page' : null, onclick: () => pick(k) },
         navIcon(k), h('span', {}, label)))),
     h('div', { class: 'set-pane' }, h('h2', { class: 'set-pane-title' }, SET_PANES.find(([k]) => k === setPane)[1]), panes[setPane]()));
+}
+
+// ------------------------------------------------------------ bank statement import
+// A CSV from the bank is read in this browser only. Each payment is matched to a
+// budget item (a remembered match, else the item's provider or name in the
+// description), payments already logged are left unticked, and the ticked ones
+// are logged as spending. Picking an item for a payment remembers it for next time.
+
+/** Split CSV text into rows of cells (quotes, commas inside quotes, CRLF). */
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some((x) => x.trim())) rows.push(row);
+      row = [];
+    } else cell += c;
+  }
+  row.push(cell);
+  if (row.some((x) => x.trim())) rows.push(row);
+  return rows.map((r) => r.map((x) => x.trim()));
+}
+
+const MONTHS3 = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A bank date (31/12/2026, 2026-12-31, 31 Dec 2026, 31-Dec-26) as YYYY-MM-DD, or ''. */
+function bankDate(v) {
+  const s = String(v || '').trim();
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(s);
+  if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
+  m = /^(\d{1,2})[\s-]([A-Za-z]{3})[A-Za-z]*[\s-](\d{2,4})$/.exec(s);
+  if (m && MONTHS3.includes(m[2].toLowerCase())) {
+    const y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return `${y}-${String(MONTHS3.indexOf(m[2].toLowerCase()) + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+  return '';
+}
+const bankNum = (v) => {
+  const s = String(v || '').replace(/[$,\s]/g, '');
+  if (!s) return null;
+  const neg = /^\(.*\)$/.test(s) || /DR$/i.test(s);
+  const n = parseFloat(s.replace(/[()]/g, '').replace(/(CR|DR)$/i, ''));
+  return Number.isFinite(n) ? (neg ? -Math.abs(n) : n) : null;
+};
+
+/** Find the date, description and amount (or debit/credit) columns. */
+function bankColumns(rows) {
+  const head = rows[0].map((x) => x.toLowerCase());
+  const find = (...words) => head.findIndex((x) => words.some((w) => x.includes(w)));
+  const hasHeader = head.some((x) => /date|description|narrative|details|amount|debit|credit|transaction/.test(x)) && !bankDate(rows[0][0]);
+  if (hasHeader) {
+    const c = {
+      date: find('date'), desc: find('description', 'narrative', 'details', 'transaction', 'payee', 'memo', 'particulars'),
+      amount: find('amount', 'value'), debit: find('debit', 'withdraw', 'money out', 'paid out'), credit: find('credit', 'deposit', 'money in', 'paid in'),
+    };
+    if (c.date >= 0 && c.desc >= 0 && (c.amount >= 0 || c.debit >= 0)) return { ...c, skip: 1 };
+  }
+  // No header (e.g. CommBank: date, amount, description, balance): guess from the cells.
+  const sample = rows.slice(0, 20);
+  const width = Math.max(...sample.map((r) => r.length));
+  const score = (i, fn) => sample.filter((r) => fn(r[i])).length;
+  const cols = [...Array(width).keys()];
+  const date = cols.find((i) => score(i, bankDate) >= sample.length * 0.8);
+  const nums = cols.filter((i) => i !== date && score(i, (v) => bankNum(v) != null) >= sample.length * 0.8);
+  const texts = cols.filter((i) => i !== date && !nums.includes(i));
+  const desc = texts.sort((a, b) => sample.reduce((t, r) => t + (r[b] || '').length, 0) - sample.reduce((t, r) => t + (r[a] || '').length, 0))[0];
+  if (date == null || desc == null || !nums.length) return null;
+  return { date, desc, amount: nums[0], debit: -1, credit: -1, skip: 0 };
+}
+
+/** The part of a description that names the payee: letters only, first two words. */
+const bankKey = (desc) => String(desc).toUpperCase().replace(/[^A-Z&' ]+/g, ' ').replace(/\b(VISA|EFTPOS|DEBIT|PURCHASE|CARD|PAYMENT|DIRECT|TRANSFER|POS|AUS|AU|PTY|LTD|VALUE DATE)\b/g, ' ')
+  .trim().split(/\s+/).filter((w) => w.length > 1).slice(0, 2).join(' ');
+
+function bankMatch(desc) {
+  const up = desc.toUpperCase();
+  const rule = (S.data.bankRules || []).find((r) => r.match && up.includes(r.match));
+  if (rule && itemLoc(rule.item)) return { id: rule.item, how: 'remembered' };
+  let best = null;
+  for (const s of S.data.sections) for (const it of s.items) {
+    if (isCancelled(it)) continue;
+    for (const w of [it.provider, it.name]) {
+      const k = String(w || '').trim().toUpperCase();
+      if (k.length >= 3 && up.includes(k) && (!best || k.length > best.len)) best = { id: it.id, how: 'by name', len: k.length };
+    }
+  }
+  return best;
+}
+
+function readStatement(text) {
+  const rows = parseCsv(text);
+  if (rows.length < 1) throw new Error('That file has no rows.');
+  const c = bankColumns(rows);
+  if (!c) throw new Error('Could not find the date, description and amount columns. Is this a CSV export of transactions?');
+  const out = [];
+  for (const r of rows.slice(c.skip)) {
+    const date = bankDate(r[c.date]);
+    if (!date) continue;
+    let amount = c.amount >= 0 ? bankNum(r[c.amount]) : null;
+    if (c.debit >= 0) {
+      const d = bankNum(r[c.debit]), cr = c.credit >= 0 ? bankNum(r[c.credit]) : null;
+      if (d) amount = -Math.abs(d); else if (cr) amount = Math.abs(cr);
+    }
+    if (amount == null || amount === 0) continue;
+    out.push({ date, desc: r[c.desc] || '', amount });
+  }
+  if (!out.length) throw new Error('No transactions found in that file.');
+  return out;
+}
+
+let bank = null; // { lines: [{ date, desc, amount, item, how, dup, on }], file, showIn }
+
+function bankDialog() {
+  let d = $('bankdlg');
+  if (!d) {
+    d = h('dialog', { id: 'bankdlg', class: 'wide-dlg' },
+      h('form', { method: 'dialog', class: 'dialog-head' }, h('h2', {}, 'Import a bank statement'), h('button', { class: 'icon', 'aria-label': 'Close' }, '✕')),
+      h('div', { id: 'bank-body' }));
+    document.body.append(d);
+  }
+  return d;
+}
+
+function openBankImport() {
+  bank = null;
+  renderBank();
+  bankDialog().showModal();
+}
+
+function prepareLines(list) {
+  return list.map((l) => {
+    const m = l.amount < 0 ? bankMatch(l.desc) : null;
+    const amount = Math.abs(l.amount);
+    const dup = m && S.data.entries.some((e) => e.item === m.id && Math.abs(amt(e) - amount) < 0.005
+      && Math.abs(Date.parse(e.date) - Date.parse(l.date)) <= 3 * 86400000);
+    return { ...l, amount, out: l.amount < 0, item: m?.id || '', how: m?.how || '', dup: Boolean(dup), on: Boolean(m) && !dup };
+  });
+}
+
+function renderBank() {
+  const body = $('bank-body') || (bankDialog(), $('bank-body'));
+  const err = h('p', { class: 'error small', role: 'alert' });
+  if (!bank) {
+    const file = h('input', { type: 'file', accept: '.csv,text/csv', 'aria-label': 'Statement file' });
+    file.addEventListener('change', async () => {
+      try {
+        const f = file.files[0];
+        if (!f) return;
+        bank = { file: f.name, showIn: false, lines: prepareLines(readStatement(await f.text())) };
+        renderBank();
+      } catch (e) { err.textContent = e.message; }
+    });
+    const rules = S.data.bankRules || [];
+    body.replaceChildren(h('div', { class: 'bank-start' },
+      h('p', {}, 'Download your transactions from internet banking as a CSV file, then choose it here. FinanceVault finds the payments that match your budget items and logs them as spending.'),
+      h('p', { class: 'muted small' }, 'The file is read in this browser only; it is never sent anywhere. Payments already logged (same item, amount and date within 3 days) are left out.'),
+      h('label', { class: 'set-field' }, h('span', {}, 'Statement (CSV)'), file),
+      err,
+      rules.length ? h('p', { class: 'muted small' }, `${plural(rules.length, 'remembered match', )}. `,
+        h('button', { class: 'link small', onclick: () => { if (confirm('Forget all remembered matches?')) { S.data.bankRules = []; changed(); renderBank(); } } }, 'Forget them')) : null));
+    return;
+  }
+  const lines = bank.lines.filter((l) => l.out || bank.showIn);
+  const chosen = bank.lines.filter((l) => l.on && l.item);
+  const total = chosen.reduce((t, l) => t + l.amount, 0);
+  const options = [h('option', { value: '' }, '— skip —'), ...S.data.sections.map((s) => h('optgroup', { label: s.name || 'Untitled' },
+    s.items.filter((it) => !isCancelled(it)).map((it) => h('option', { value: it.id }, itemLabel(s, it)))))];
+  const rowEl = (l) => h('tr', { class: (l.on && l.item ? 'on' : '') + (l.dup ? ' dup' : '') },
+    h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Log this payment', checked: l.on && Boolean(l.item), disabled: !l.item,
+      onchange: (e) => { l.on = e.target.checked; renderBank(); } })),
+    h('td', { class: 'nowrap' }, fmtYmd(l.date)),
+    h('td', { class: 'bank-desc' }, l.desc),
+    h('td', { class: 'num nowrap' + (l.out ? '' : ' pos') }, (l.out ? '' : '+') + money(l.amount)),
+    h('td', {}, h('select', {
+      'aria-label': 'Log as', value: l.item,
+      onchange: (e) => {
+        l.item = e.target.value; l.on = Boolean(l.item); l.how = l.item ? 'you chose' : '';
+        // Remember it, and apply it to other payments from the same payee in this file.
+        const key = bankKey(l.desc);
+        if (key.length >= 3) {
+          S.data.bankRules = (S.data.bankRules || []).filter((r) => r.match !== key);
+          if (l.item) S.data.bankRules.push({ id: uid(), match: key, item: l.item });
+          changed();
+          for (const o of bank.lines) if (o !== l && o.out && !o.item && bankKey(o.desc) === key) { o.item = l.item; o.on = !o.dup && Boolean(l.item); o.how = 'remembered'; }
+        }
+        renderBank();
+      },
+    }, options.map((o) => o.cloneNode(true)))),
+    h('td', { class: 'muted small nowrap' }, l.dup ? 'already logged' : l.how));
+  body.replaceChildren(
+    h('div', { class: 'bank-bar' },
+      h('span', {}, h('strong', {}, bank.file), h('span', { class: 'muted' }, ` · ${plural(bank.lines.filter((l) => l.out).length, 'payment')}, ${chosen.length} to log (${money(total)})`)),
+      h('div', { class: 'spacer' }),
+      h('label', { class: 'inline small' }, h('input', { type: 'checkbox', checked: bank.showIn, onchange: (e) => { bank.showIn = e.target.checked; renderBank(); } }), 'Show money in'),
+      h('button', { onclick: () => { bank = null; renderBank(); } }, 'Choose another file')),
+    h('div', { class: 'table-wrap bank-table-wrap' }, h('table', { class: 'bank-table' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Log')), h('th', { scope: 'col' }, 'Date'), h('th', { scope: 'col' }, 'Description'),
+        h('th', { scope: 'col', class: 'num' }, 'Amount'), h('th', { scope: 'col' }, 'Log as'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Match')))),
+      h('tbody', {}, lines.map(rowEl)))),
+    h('div', { class: 'bank-foot' },
+      h('p', { class: 'muted small' }, 'Pick an item for a payment and FinanceVault remembers it for that payee next time.'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'primary', disabled: !chosen.length, onclick: () => {
+        for (const l of chosen) {
+          const loc = itemLoc(l.item);
+          if (!loc) continue;
+          S.data.entries.push({ id: uid(), date: l.date, amount: Math.round(l.amount * 100) / 100, note: l.desc.slice(0, 80), item: loc.it.id, section: loc.s.id, by: S.me.id });
+        }
+        changed(); render();
+        const n = chosen.length;
+        bank = null;
+        $('bankdlg').close();
+        setStatus(`Logged ${plural(n, 'payment')} from the statement`, 'ok');
+      } }, chosen.length ? `Log ${plural(chosen.length, 'payment')}` : 'Nothing to log')));
 }
 
 function applyWholeData(data) {

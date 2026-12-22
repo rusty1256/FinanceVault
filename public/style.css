@@ -725,3 +725,25 @@ tr.drop-into td, .card-head.drop-into { background: color-mix(in srgb, var(--acc
 .div-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 14px; border-top: 1px solid var(--line); }
 .div-row:first-child { border-top: 0; }
 .div-text { flex: 1; min-width: 220px; }
+
+/* ---------- v14: bank statement import ---------- */
+dialog.wide-dlg { width: min(1100px, 96vw); max-height: 92vh; }
+dialog.wide-dlg[open] { display: flex; flex-direction: column; }
+#bank-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.bank-start { padding: 18px 22px 22px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
+.bank-start p { margin: 0; }
+.bank-bar, .bank-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 18px; }
+.bank-bar { border-bottom: 1px solid var(--line); }
+.bank-foot { border-top: 1px solid var(--line); }
+.bank-foot p { margin: 0; }
+.bank-table-wrap { overflow: auto; flex: 1; min-height: 160px; }
+.bank-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.bank-table th { position: sticky; top: 0; background: var(--card); text-align: left; font-size: 13px; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); z-index: 1; }
+.bank-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.bank-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.bank-table .nowrap { white-space: nowrap; }
+.bank-table .bank-desc { font-size: 14px; min-width: 220px; }
+.bank-table select { min-width: 200px; max-width: 280px; }
+.bank-table tr:not(.on) td:nth-child(-n+4) { color: var(--muted); }
+.bank-table tr.dup td { opacity: .6; }
+.bank-table input[type=checkbox] { width: 18px; height: 18px; }

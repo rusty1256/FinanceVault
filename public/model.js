@@ -58,6 +58,8 @@ export function migrateData(d) {
   migrateShares(d);
   // Logged actual spending: { id, date: 'YYYY-MM-DD', section, item, amount, note, by }
   d.entries = Array.isArray(d.entries) ? d.entries.filter((e) => e && typeof e.id === 'string') : [];
+  // Bank statement matches you picked: { id, match (payee words), item }
+  d.bankRules = Array.isArray(d.bankRules) ? d.bankRules.filter((r) => r && typeof r.id === 'string' && typeof r.match === 'string' && typeof r.item === 'string') : [];
   for (const e of d.entries) {
     e.amount = Number(e.amount) || 0;
     e.date = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : today();
