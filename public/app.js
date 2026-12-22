@@ -1148,7 +1148,7 @@ function sectionJump() {
       if (el) scrollTo({ top: el.getBoundingClientRect().top + scrollY - jumpOffset(), behavior: 'smooth' });
     } }, s.name || 'Untitled')));
 }
-const jumpOffset = () => (document.querySelector('.desk-main .sticky-head')?.offsetHeight ?? 0) + 12;
+const jumpOffset = () => ((document.querySelector('.desk-main .sticky-head')?.offsetHeight ?? 0) + 12) * textZoom;
 
 /** Highlight the section button for the section at the top of the screen. */
 function spyJump() {
@@ -1885,6 +1885,7 @@ function showTip(wrap, x, y, lines) {
   tip.replaceChildren(...lines.map((l, i) => h('div', { class: i ? '' : 'tt-head' }, l)));
   tip.hidden = false;
   const w = wrap.clientWidth;
+  x /= textZoom; y /= textZoom;
   tip.style.left = Math.min(Math.max(8, x - tip.offsetWidth / 2), w - tip.offsetWidth - 8) + 'px';
   tip.style.top = Math.max(0, y - tip.offsetHeight - 10) + 'px';
 }
@@ -2848,10 +2849,11 @@ function positionTagPicker() {
   const p = document.querySelector('.tag-picker');
   const b = S.tagPicker && document.querySelector(`[data-tagpick="${CSS.escape(S.tagPicker)}"]`);
   if (!p || !b) return;
-  const r = b.getBoundingClientRect();
-  p.style.setProperty('left', Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + 'px');
+  const z = textZoom, br = b.getBoundingClientRect();
+  const r = { left: br.left / z, top: br.top / z, bottom: br.bottom / z }, vw = innerWidth / z, vh = innerHeight / z;
+  p.style.setProperty('left', Math.max(8, Math.min(r.left, vw - p.offsetWidth - 8)) + 'px');
   const below = r.bottom + 4;
-  p.style.setProperty('top', (below + p.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - p.offsetHeight - 4) : below) + 'px');
+  p.style.setProperty('top', (below + p.offsetHeight > vh - 8 ? Math.max(8, r.top - p.offsetHeight - 4) : below) + 'px');
 }
 
 function closeTagPicker() {
@@ -2903,6 +2905,19 @@ function applyTheme(t = localStorage.getItem(THEME_KEY) || 'system') {
   if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
 }
 applyTheme();
+
+// Text size scales the whole page with CSS zoom, chosen per device. Screen
+// measurements (getBoundingClientRect, innerWidth, scroll) come back zoomed, while
+// offsetWidth and style px are not, so code that mixes them divides by textZoom.
+const TEXT_SIZE_KEY = 'financevault:textSize';
+const TEXT_SIZES = [['1', 'Normal', '100%'], ['1.15', 'Large', '115%'], ['1.3', 'Extra large', '130%']];
+let textZoom = 1;
+function applyTextSize(z = localStorage.getItem(TEXT_SIZE_KEY) || '1') {
+  if (!TEXT_SIZES.some(([k]) => k === z)) z = '1';
+  textZoom = Number(z);
+  document.documentElement.style.setProperty('--zoom', z);
+}
+applyTextSize();
 
 // ---- backup health (Settings → Backups & history). The server reports only times and counts.
 const LAST_DOWNLOAD_KEY = 'financevault:lastDownload';
@@ -3551,6 +3566,15 @@ function renderSettings() {
             'aria-label': 'Theme', value: localStorage.getItem(THEME_KEY) || 'system',
             onchange: (e) => { localStorage.setItem(THEME_KEY, e.target.value); applyTheme(e.target.value); },
           }, THEMES.map(([k, label]) => h('option', { value: k }, label)))),
+        row('Text size', 'Makes everything bigger, for reading from further away. Your browser zoom (Ctrl and +) works too.',
+          h('div', { class: 'seg text-size', role: 'radiogroup', 'aria-label': 'Text size' },
+            TEXT_SIZES.map(([k, label, pct]) => {
+              const on = String(textZoom) === String(Number(k));
+              return h('button', {
+                type: 'button', role: 'radio', 'aria-checked': String(on), class: on ? 'on' : '',
+                onclick: () => { localStorage.setItem(TEXT_SIZE_KEY, k); applyTextSize(k); render(); renderSettings(); },
+              }, label, h('span', { class: 'ts-pct' }, pct));
+            }))),
         row('Start screen', 'What opens after unlocking, e.g. straight into Log spending on a phone.',
           h('select', {
             id: 'start-screen', 'aria-label': 'Start screen', value: startScreen(),
