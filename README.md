@@ -10,8 +10,9 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **Fixed or variable.** Tick **Fixed** under an item's frequency and its monthly amount counts in Spending automatically every month from then on. Leave it unticked for bills that vary and log what they actually cost. Logging against a fixed item replaces the automatic amount for that month.
 - **Tags that skip totals.** In Settings, tick **Leave out of totals** on a tag. Items with that tag still show in their section (struck through), but are not added to any totals, budgets or automatic Spending.
 - **Cancelled items.** Tag an item **Cancelled** to keep its values and history but leave it out of every total and hide it. Tick **Show cancelled items** in Settings (per device) to see them again. Any tag can be made a cancelled tag in Settings.
-- **Phone layout.** On a phone the page splits into three tabs: **Overview** (totals, this month's spending, what's due), **Budget** (your items as an easy-to-read list) and **Plan** (offset transfers, accounts and tags). Tap an item, group or section to edit it. Settings → **Start screen** chooses what opens after unlocking on each device, e.g. straight into **Log spending**.
+- **Phone layout.** On a phone the page splits into four tabs: **Overview** (totals, this month's spending, what's due), **Budget** (your items as an easy-to-read list), **Plan** (offset transfers, accounts and tags) and **Stocks**. Tap an item, group or section to edit it. Settings → **Start screen** chooses what opens after unlocking on each device, e.g. straight into **Log spending**.
 - **Fingerprint unlock (Android app).** After unlocking with your password in the FinanceVault Android app, you can turn on fingerprint (or screen lock) unlock for that phone. The password itself is never stored: the app keeps the key derived from it, encrypted by the phone's secure hardware. Changing your password or adding a fingerprint turns it off.
+- **Shares (ASX).** Record each purchase and sale (units, price, brokerage) and any dividends. FinanceVault shows what each holding is worth now, your gain or loss on the shares you hold, today's move, and what you've banked from sales and dividends, in green or red. Prices update by themselves: the server fetches them from Yahoo Finance (about 20 minutes delayed) and keeps them for 15 minutes. Only the ASX codes leave your vault; how many you hold and what you paid stay encrypted. Set `SHARE_PRICES=off` to stop the server contacting Yahoo.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
 - **Due in the next 60 days.** Lists upcoming bills. Give an item a *Next due* date and it rolls forward by the item's frequency once it passes.
@@ -22,7 +23,6 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **History.** Go back to any of the last 30 saved versions (Settings → History).
 - **Several people, each with their own password.** Edits made at the same time on different devices are merged automatically.
 - **Phone layout.** Can be added to the home screen.
-- **Fingerprint unlock (Android app).** After unlocking with your password in the FinanceVault Android app, you can turn on fingerprint (or screen lock) unlock for that phone. The password itself is never stored: the app keeps the key derived from it, encrypted by the phone's secure hardware. Changing your password or adding a fingerprint turns it off.
 
 ## How the security works
 
@@ -92,6 +92,7 @@ Never port-forward this to the internet.
 | `KEEP_BACKUPS` | `30` | Versions kept in `/data/backups` |
 | `MIRROR_DIR` | — | Folder that receives an encrypted copy on every save |
 | `MIRROR_DAYS` | `30` | Daily copies kept in `MIRROR_DIR` |
+| `SHARE_PRICES` | `on` | `off` stops the server fetching share prices from Yahoo Finance |
 | `PORT` | `8443` | Listen port |
 
 The browser only allows the encryption API on HTTPS (or `localhost`). Plain `http://192.168.x.x` shows a "HTTPS required" page on purpose.

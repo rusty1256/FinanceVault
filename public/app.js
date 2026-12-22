@@ -4,6 +4,7 @@ import {
 import {
   FREQ, TAG_COLORS, uid, toYearly, periods, blankData, importSheet, migrateData, newItem,
   nextOccurrence, daysUntil, isoDate, today, merge3, reconcile, actualStats, amountFromAverage, PERIOD_WORD, fixedMonthly,
+  cleanCode, newHolding, holdingStats, tradesInOrder,
 } from './model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -439,7 +440,7 @@ async function signIn(name, pw, saved = null) {
 // (e.g. from a home-screen shortcut) always opens Log spending.
 const START_KEY = 'financevault:start';
 const START_OPTIONS = [
-  ['last', 'Where I left off'], ['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan'], ['log', 'Log spending'],
+  ['last', 'Where I left off'], ['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan'], ['stocks', 'Stocks'], ['log', 'Log spending'],
 ];
 const startScreen = () => (START_OPTIONS.some(([k]) => k === localStorage.getItem(START_KEY)) ? localStorage.getItem(START_KEY) : 'last');
 
@@ -453,7 +454,10 @@ function enterApp() {
   if (!offerBio() && start === 'log') openLog();
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRemote(); });
+  // Share prices: on opening, then every few minutes while the app is on screen.
+  refreshQuotes();
+  setInterval(() => { if (!document.hidden) refreshQuotes(); }, 60e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkRemote(); refreshQuotes(); } });
   document.addEventListener('keydown', onKey);
 }
 
@@ -620,10 +624,12 @@ function render({ keepTyping = false } = {}) {
   const focus = a?.dataset?.k ? { k: a.dataset.k, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
   const picker = S.tagPicker ? tagPickerEl() : null;
   const body = isPhone ? phoneContent() : [kpis(), spendCard(), upcomingCard(), tagLegend(), offsetCard(), accountsCard(),
-    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard()];
+    ...S.data.sections.map(sectionCard), addSectionBar(), byTagCard(), sharesCard()];
   document.body.classList.toggle('phone', isPhone);
   $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' }, body), picker,
-    isPhone && tab === 'plan' ? null : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
+    isPhone && tab === 'plan' ? null : isPhone && tab === 'stocks'
+      ? h('button', { class: 'fab', title: 'Add a trade', 'aria-label': 'Add a trade', onclick: () => openTrade() }, '+')
+      : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
     isPhone ? tabBar() : null].filter(Boolean));
   if (S.sheet && $('sheet').open) renderSheet();
   updateUndoButtons();
@@ -1021,10 +1027,11 @@ const PHONE_MQ = matchMedia('(max-width: 760px)');
 let isPhone = PHONE_MQ.matches;
 PHONE_MQ.addEventListener('change', (e) => { isPhone = e.matches; if (S.data) render(); });
 const TAB_KEY = 'financevault:tab';
-const TABS = [['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan']];
+const TABS = [['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan'], ['stocks', 'Stocks']];
 let tab = TABS.some(([k]) => k === localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'overview';
 function setTab(t) {
   tab = t;
+  if (t === 'stocks') refreshQuotes();
   localStorage.setItem(TAB_KEY, t);
   render();
   scrollTo(0, 0);
@@ -1033,6 +1040,7 @@ function setTab(t) {
 function phoneContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
+  if (tab === 'stocks') return sharesPhone();
   return [kpis(), spendCard(), upcomingCard()];
 }
 
@@ -1368,6 +1376,287 @@ function byTagPhone() {
   return h('section', { class: 'card', id: 'card-tags' },
     h('div', { class: 'card-head' }, h('h2', {}, 'By tag')),
     h('div', { class: 'plist' }, S.data.tags.map((t) => row(t.name, t.color, totals.get(t.id))), row('Untagged', null, totals.get(''))));
+}
+
+// ------------------------------------------------------------------- shares
+// Prices come from this server (/api/quotes), which asks Yahoo Finance and keeps
+// answers 15 minutes. Only ASX codes are sent; units and amounts stay in the vault.
+// The last prices are kept on this device so the view still shows them offline.
+const QUOTES_KEY = 'financevault:quotes';
+const QUOTE_EVERY = 5 * 60e3;
+let quotes = (() => { try { return JSON.parse(localStorage.getItem(QUOTES_KEY)) || {}; } catch { return {}; } })();
+const QS = { busy: false, error: '', at: 0 };
+const fmt3 = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const sharePrice = (p) => (p == null ? '–' : p < 1 ? fmt3.format(p) : fmt.format(p));
+const fmtYmd = (iso) => new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+const fmtUnits = (n) => n.toLocaleString('en-AU', { maximumFractionDigits: 4 });
+const signed = (n) => (n > 0.005 ? '+' : '') + money(n);
+const gainCls = (n) => (n == null || Math.abs(n) < 0.005 ? 'muted' : n > 0 ? 'pos' : 'neg');
+const pctText = (p) => (p == null ? '' : `${p > 0.005 ? '▲' : p < -0.005 ? '▼' : ''}${Math.abs(p).toFixed(2)}%`);
+/** "+$1,234.00 ▲9.42%" in green, or red when down. */
+const gainEl = (n, pct, tag = 'span') => h(tag, { class: 'gain ' + gainCls(n) }, n == null ? '–' : signed(n), pct != null && n != null && Math.abs(n) >= 0.005 ? h('span', { class: 'g-pct' }, ' ' + pctText(pct)) : null);
+const quoteOf = (x) => (quotes[x.code]?.price != null ? quotes[x.code] : null);
+const statsOf = (x) => holdingStats(x, quoteOf(x));
+const holdingById = (id) => S.data.shares.find((x) => x.id === id);
+
+async function refreshQuotes(force = false) {
+  const codes = [...new Set(S.data.shares.map((x) => x.code).filter((c) => /^[A-Z0-9]{1,6}$/.test(c)))];
+  if (!codes.length || QS.busy || (!force && Date.now() - QS.at < QUOTE_EVERY)) return;
+  QS.busy = true;
+  QS.at = Date.now();
+  scheduleRender();
+  try {
+    const r = await api('GET', '/quotes?codes=' + codes.join(','));
+    let named = false;
+    for (const [c, q] of Object.entries(r.quotes || {})) {
+      if (q.price != null) quotes[c] = q;
+      else if (!quotes[c]?.price) quotes[c] = { error: q.error };
+      // Fill in the company name the first time a code is priced.
+      for (const x of S.data.shares) if (x.code === c && !x.name && q.name) { x.name = q.name; named = true; }
+    }
+    try { localStorage.setItem(QUOTES_KEY, JSON.stringify(quotes)); } catch { /* full */ }
+    QS.error = '';
+    if (named) changed();
+  } catch (e) {
+    QS.error = e.status === 503 ? e.message : `Couldn't update prices just now (${e.message})`;
+  } finally {
+    QS.busy = false;
+    scheduleRender();
+  }
+}
+
+function sharesTotals() {
+  const t = { cost: 0, value: 0, gain: 0, day: 0, realised: 0, divs: 0, invested: 0, missing: 0, prev: 0, pricedCost: 0, priced: 0 };
+  for (const x of S.data.shares) {
+    const st = statsOf(x);
+    t.cost += st.cost; t.realised += st.realised; t.divs += st.divs; t.invested += st.invested;
+    if (st.units && st.value == null) t.missing++;
+    if (st.value != null && st.units) { t.value += st.value; t.gain += st.gain; t.pricedCost += st.cost; t.priced++; }
+    if (st.day != null) { t.day += st.day; t.prev += st.value - st.day; }
+  }
+  t.gainPct = t.pricedCost > 0 ? (t.gain / t.pricedCost) * 100 : null;
+  if (!t.priced) t.gain = t.day = null;
+  t.dayPct = t.prev > 0 ? (t.day / t.prev) * 100 : null;
+  t.banked = t.realised + t.divs;
+  return t;
+}
+
+function quotesLine() {
+  if (QS.busy) return 'Updating prices…';
+  if (QS.error) return QS.error;
+  const times = S.data.shares.map((x) => quotes[x.code]?.time).filter(Boolean);
+  if (!times.length) return S.data.shares.length ? 'No prices yet' : '';
+  const t = new Date(Math.max(...times));
+  const sameDay = t.toDateString() === new Date().toDateString();
+  const when = t.toLocaleString('en-AU', sameDay ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
+  const stale = S.data.shares.some((x) => quotes[x.code]?.stale);
+  return `Prices as of ${when}${stale ? ' (couldn\'t refresh)' : ''} · ASX, about 20 min delayed`;
+}
+
+function sharesKpis() {
+  const t = sharesTotals();
+  const tile = (label, value, sub) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-label' }, label), h('div', { class: 'kpi-value' }, value), h('div', { class: 'kpi-sub' }, sub));
+  return h('div', { class: 'kpis shares-kpis' },
+    tile('Worth now', t.priced ? money(t.value) : '–', t.missing ? `${plural(t.missing, 'holding')} without a price` : `You paid ${money(t.cost)}`),
+    tile('Gain', gainEl(t.gain, t.gainPct), 'On the shares you hold'),
+    tile('Today', gainEl(t.day, t.dayPct), 'Since yesterday\'s close'),
+    tile('Banked', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
+}
+
+const sharesHeadButtons = () => [
+  h('button', { class: 'icon-btn', title: 'Update prices', 'aria-label': 'Update prices', disabled: QS.busy, onclick: () => refreshQuotes(true) }, '↻'),
+  h('button', { class: 'primary', onclick: () => openTrade() }, '+ Add trade')];
+
+const sharesEmpty = () => h('p', { class: 'muted small pad' },
+  'Track your ASX shares: add each purchase (and any sales or dividends), and FinanceVault works out what they\'re worth now and how much you\'re up or down. Prices update by themselves.');
+
+/** Holdings to list: ones you still have first, then sold-out ones. */
+const holdingsInOrder = () => {
+  const list = S.data.shares.map((x) => ({ x, st: statsOf(x) }));
+  return [...list.filter((r) => r.st.units > 0), ...list.filter((r) => !r.st.units)];
+};
+
+function sharesCard() {
+  const rows = holdingsInOrder();
+  const t = sharesTotals();
+  return h('section', { class: 'card', id: 'card-shares' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Shares'), h('span', { class: 'muted small' }, quotesLine()), h('div', { class: 'spacer' }), ...sharesHeadButtons()),
+    rows.length ? [
+      h('div', { class: 'pad' }, sharesKpis()),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'shares-table' },
+        h('thead', {}, h('tr', {}, ['Code', 'Units', 'Avg cost', 'Price', 'Today', 'Worth', 'Gain', 'Banked'].map((c, i) => h('th', { class: i ? 'num' : '' }, c)))),
+        h('tbody', {}, rows.map(({ x, st }) => h('tr', { class: 'sh-row' + (st.units ? '' : ' sold-out'), tabindex: '0', onclick: () => openSheet(holdingSheet(x.id)), onkeydown: (e) => { if (e.key === 'Enter') openSheet(holdingSheet(x.id)); } },
+          h('td', {}, h('strong', {}, x.code || '?'), h('span', { class: 'muted small sh-name' }, (x.name || quotes[x.code]?.error || ''))),
+          h('td', { class: 'num' }, st.units ? fmtUnits(st.units) : 'sold'),
+          h('td', { class: 'num' }, st.units ? sharePrice(st.avg) : '–'),
+          h('td', { class: 'num' }, sharePrice(st.price)),
+          h('td', { class: 'num' }, st.units ? gainEl(st.day, st.dayPct) : '–'),
+          h('td', { class: 'num' }, st.units ? money(st.value ?? 0) : '–'),
+          h('td', { class: 'num' }, st.units ? gainEl(st.gain, st.gainPct) : '–'),
+          h('td', { class: 'num' }, h('span', { class: gainCls(st.banked) }, st.banked ? signed(st.banked) : '–'))))),
+        h('tfoot', {}, h('tr', { class: 'total' },
+          h('td', {}, 'Total'), h('td'), h('td', { class: 'num' }, money(t.cost)), h('td'),
+          h('td', { class: 'num' }, gainEl(t.day, t.dayPct)), h('td', { class: 'num' }, money(t.value)),
+          h('td', { class: 'num' }, gainEl(t.gain, t.gainPct)), h('td', { class: 'num' }, h('span', { class: gainCls(t.banked) }, signed(t.banked)))))))]
+      : sharesEmpty());
+}
+
+function sharesPhone() {
+  const rows = holdingsInOrder();
+  return [
+    h('section', { class: 'card', id: 'card-shares' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Shares'), h('div', { class: 'spacer' }), ...sharesHeadButtons()),
+      rows.length ? [
+        h('div', { class: 'pad' }, sharesKpis()),
+        h('div', { class: 'plist' }, rows.map(({ x, st }) => h('button', { class: 'pitem' + (st.units ? '' : ' sold-out'), onclick: () => openSheet(holdingSheet(x.id)) },
+          h('span', { class: 'pi-main' },
+            h('span', { class: 'pi-name' }, x.code || '?', h('span', { class: 'muted small' }, st.price != null ? `  ${sharePrice(st.price)}` : '')),
+            h('span', { class: 'pi-sub' }, st.units ? `${fmtUnits(st.units)} units · paid ${sharePrice(st.avg)}` : 'Sold', x.name ? ` · ${x.name}` : '')),
+          h('span', { class: 'pi-fig' },
+            h('span', { class: 'pi-amt' }, st.units ? money(st.value ?? st.cost) : (st.banked ? signed(st.banked) : '–')),
+            h('span', { class: 'pi-sub' }, st.units ? gainEl(st.gain, st.gainPct) : 'banked', st.units && st.dayPct != null ? h('span', { class: 'muted' }, ` · today ${pctText(st.dayPct)}`) : null)))))]
+        : sharesEmpty(),
+      h('p', { class: 'muted small pad' }, quotesLine())),
+  ];
+}
+
+// The add-a-trade form keeps what's typed here, so a refresh mid-typing doesn't lose it.
+const tradeDraft = (code = '') => ({ code, kind: 'buy', date: today(), units: '', price: '', fee: '', error: '' });
+let draft = tradeDraft();
+let divDraft = { date: today(), amount: '', note: '', error: '' };
+const draftIn = (k, obj, key, attrs = {}) => h('input', {
+  type: 'text', ...attrs, dataset: { k }, value: obj[key] ?? '', oninput: (e) => { obj[key] = e.target.value; },
+});
+
+function openTrade(code = '') {
+  draft = tradeDraft(code);
+  const q = quotes[code];
+  if (q?.price) draft.price = String(q.price);
+  openSheet(tradeSheet());
+}
+
+function tradeFields(fixedCode) {
+  const q = quotes[cleanCode(draft.code)];
+  return [
+    fixedCode ? null : field('ASX code', draftIn('tr-code', draft, 'code', { placeholder: 'e.g. VAS', autocomplete: 'off', autocapitalize: 'characters', list: 'share-codes' }),
+      q?.name ? q.name : 'The code on the ASX, without ".AX".'),
+    fixedCode ? null : h('datalist', { id: 'share-codes' }, S.data.shares.map((x) => h('option', { value: x.code }, x.name))),
+    h('div', { class: 'f-row' },
+      field('Bought or sold', h('select', { dataset: { k: 'tr-kind' }, value: draft.kind, onchange: (e) => { draft.kind = e.target.value; } },
+        h('option', { value: 'buy' }, 'Bought'), h('option', { value: 'sell' }, 'Sold'))),
+      field('Date', h('input', { type: 'date', dataset: { k: 'tr-date' }, value: draft.date, max: today(), oninput: (e) => { draft.date = e.target.value; } }))),
+    h('div', { class: 'f-row' },
+      field('Units', draftIn('tr-units', draft, 'units', { inputmode: 'decimal', placeholder: '0' })),
+      field('Price per unit', draftIn('tr-price', draft, 'price', { inputmode: 'decimal', placeholder: '0.00' }))),
+    field('Brokerage fee', draftIn('tr-fee', draft, 'fee', { inputmode: 'decimal', placeholder: '0.00' }), 'What the broker charged for this trade, if anything.'),
+    draft.error ? h('p', { class: 'neg small' }, draft.error) : null,
+  ];
+}
+
+const num = (v) => { const n = parseFloat(String(v).replace(/[^0-9.]/g, '')); return Number.isFinite(n) ? n : 0; };
+
+/** Adds the drafted trade to the holding with its code (made if new). Returns the holding, or null with draft.error set. */
+function saveDraft() {
+  const code = cleanCode(draft.code);
+  const units = num(draft.units), price = num(draft.price), fee = num(draft.fee);
+  draft.error = !code ? 'Enter the ASX code.' : !(units > 0) ? 'Enter how many units.' : !(price > 0) ? 'Enter the price per unit.'
+    : !/^\d{4}-\d{2}-\d{2}$/.test(draft.date) ? 'Enter the date.' : '';
+  let x = S.data.shares.find((s) => s.code === code);
+  if (!draft.error && draft.kind === 'sell') {
+    const held = x ? holdingStats({ ...x, trades: x.trades.filter((t) => t.date <= draft.date) }, null).units : 0;
+    if (units > held + 1e-9) draft.error = held ? `You only held ${fmtUnits(held)} ${code} units on that date.` : `You didn't hold any ${code} on that date.`;
+  }
+  if (draft.error) { renderSheet(); return null; }
+  if (!x) { x = newHolding(code); S.data.shares.push(x); }
+  x.trades.push({ id: uid(), date: draft.date, kind: draft.kind, units, price, fee });
+  changed();
+  draft = tradeDraft(code);
+  refreshQuotes(true);
+  render();
+  return x;
+}
+
+function tradeSheet() {
+  return {
+    title: () => 'Add a trade',
+    build: () => h('div', { class: 'sheet-form' }, ...tradeFields(false),
+      h('button', { type: 'button', class: 'primary sheet-done', onclick: () => { const x = saveDraft(); if (x) openSheet(holdingSheet(x.id)); } }, 'Save trade')),
+  };
+}
+
+function holdingSheet(id) {
+  let adding = '';
+  return {
+    title: () => { const x = holdingById(id); return x ? `${x.code}${x.name ? ' · ' + x.name : ''}` : 'Shares'; },
+    build: () => {
+      const x = holdingById(id);
+      if (!x) return null;
+      const st = statsOf(x);
+      const q = quotes[x.code];
+      const line = (label, value) => h('div', { class: 'sh-stat' }, h('span', { class: 'muted' }, label), h('span', {}, value));
+      const trades = tradesInOrder(x).reverse();
+      const divs = [...x.divs].sort((a, b) => b.date.localeCompare(a.date));
+      const del = (list, item, what) => () => { if (confirm(`Remove this ${what}?`)) { list.splice(list.indexOf(item), 1); changed(); render(); } };
+      return h('div', { class: 'sheet-form' },
+        h('div', { class: 'sh-stats' },
+          line('Price now', h('span', {}, sharePrice(st.price), st.dayPct != null ? h('span', { class: gainCls(st.dayPct) }, '  ' + pctText(st.dayPct) + ' today') : null)),
+          q?.error && st.price == null ? line('', h('span', { class: 'neg' }, q.error)) : null,
+          line('You hold', st.units ? `${fmtUnits(st.units)} units at ${sharePrice(st.avg)} average` : 'None'),
+          st.units ? line('You paid', money(st.cost)) : null,
+          st.units ? line('Worth now', money(st.value ?? 0)) : null,
+          st.units ? line('Gain', gainEl(st.gain, st.gainPct)) : null,
+          st.units ? line('Today', gainEl(st.day, null)) : null,
+          st.realised ? line('From sales', h('span', { class: gainCls(st.realised) }, signed(st.realised))) : null,
+          st.divs ? line('Dividends', money(st.divs)) : null,
+          line('All up', gainEl(st.total, st.invested > 0 ? (st.total / st.invested) * 100 : null)),
+          st.oversold ? h('p', { class: 'neg small' }, 'More units are sold than were bought. Check the trades below.') : null),
+        h('div', { class: 'history' },
+          h('div', { class: 'label' }, 'Trades'),
+          trades.length ? h('ul', { class: 'sh-list' }, trades.map((t) => h('li', {},
+            h('span', {}, `${fmtYmd(t.date)} · ${t.kind === 'buy' ? 'Bought' : 'Sold'} ${fmtUnits(t.units)} at ${sharePrice(t.price)}`, t.fee ? h('span', { class: 'muted' }, ` + ${money(t.fee)} fee`) : null),
+            h('button', { class: 'icon', 'aria-label': 'Remove trade', onclick: del(x.trades, t, 'trade') }, '✕')))) : h('p', { class: 'muted small' }, 'No trades yet.'),
+          adding === 'trade'
+            ? h('div', { class: 'sh-add' }, ...tradeFields(true), h('div', { class: 'sheet-actions' },
+              h('button', { type: 'button', class: 'primary', onclick: () => { draft.code = x.code; if (saveDraft()) { adding = ''; renderSheet(); } } }, 'Save trade'),
+              h('button', { type: 'button', onclick: () => { adding = ''; renderSheet(); } }, 'Cancel')))
+            : h('button', { type: 'button', class: 'link', onclick: () => { draft = tradeDraft(x.code); if (q?.price) draft.price = String(q.price); adding = 'trade'; renderSheet(); } }, '+ Add a trade')),
+        h('div', { class: 'history' },
+          h('div', { class: 'label' }, 'Dividends'),
+          divs.length ? h('ul', { class: 'sh-list' }, divs.map((v) => h('li', {},
+            h('span', {}, `${fmtYmd(v.date)} · ${money(v.amount)}`, v.note ? h('span', { class: 'muted' }, ` · ${v.note}`) : null),
+            h('button', { class: 'icon', 'aria-label': 'Remove dividend', onclick: del(x.divs, v, 'dividend') }, '✕')))) : null,
+          adding === 'div'
+            ? h('div', { class: 'sh-add' },
+              h('div', { class: 'f-row' },
+                field('Paid on', h('input', { type: 'date', dataset: { k: 'dv-date' }, value: divDraft.date, max: today(), oninput: (e) => { divDraft.date = e.target.value; } })),
+                field('Amount', draftIn('dv-amt', divDraft, 'amount', { inputmode: 'decimal', placeholder: '0.00' }))),
+              field('Note', draftIn('dv-note', divDraft, 'note', { placeholder: 'e.g. reinvested, franked', autocomplete: 'off' })),
+              divDraft.error ? h('p', { class: 'neg small' }, divDraft.error) : null,
+              h('div', { class: 'sheet-actions' },
+                h('button', {
+                  type: 'button', class: 'primary', onclick: () => {
+                    const amount = num(divDraft.amount);
+                    divDraft.error = amount > 0 ? '' : 'Enter the amount paid.';
+                    if (divDraft.error) { renderSheet(); return; }
+                    x.divs.push({ id: uid(), date: divDraft.date || today(), amount: Math.round(amount * 100) / 100, note: divDraft.note.trim() });
+                    divDraft = { date: today(), amount: '', note: '', error: '' };
+                    adding = ''; changed(); render();
+                  },
+                }, 'Save dividend'),
+                h('button', { type: 'button', onclick: () => { adding = ''; renderSheet(); } }, 'Cancel')))
+            : h('button', { type: 'button', class: 'link', onclick: () => { adding = 'div'; renderSheet(); } }, '+ Add a dividend')),
+        field('Name', sheetIn(`sh-n-${id}`, x.name, (v) => (x.name = v), { autocomplete: 'off' })),
+        field('Notes', h('textarea', { rows: '2', dataset: { k: `sh-notes-${id}` }, value: x.notes || '', placeholder: 'Broker, account, reinvestment plan…', onchange: commit((v) => (x.notes = v)) })),
+        h('div', { class: 'sheet-actions' },
+          h('button', {
+            type: 'button', class: 'danger', onclick: () => {
+              if (!confirm(`Remove ${x.code} and all its trades and dividends?`)) return;
+              S.data.shares.splice(S.data.shares.indexOf(x), 1); changed(); render();
+            },
+          }, `Remove ${x.code}`)),
+        h('button', { type: 'button', class: 'primary sheet-done', onclick: () => $('sheet').close() }, 'Done'));
+    },
+  };
 }
 
 // ------------------------------------------------------- spending log

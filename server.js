@@ -23,6 +23,9 @@ const TRUST_PROXY = (process.env.TRUST_PROXY || 'false').toLowerCase() === 'true
 const KEEP_BACKUPS = Math.max(1, parseInt(process.env.KEEP_BACKUPS || '30', 10));
 const MIRROR_DIR = process.env.MIRROR_DIR || '';
 const MIRROR_DAYS = Math.max(1, parseInt(process.env.MIRROR_DAYS || '30', 10));
+// Share prices for the Shares view, from Yahoo Finance. Set SHARE_PRICES=off to never
+// contact it (prices then can't update).
+const SHARE_PRICES = (process.env.SHARE_PRICES || 'on').toLowerCase() !== 'off';
 
 const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
@@ -262,6 +265,44 @@ const newId = () => crypto.randomBytes(8).toString('hex');
 const publicUsers = () => vault.users.map((u) => ({ id: u.id, name: u.name, createdAt: u.createdAt }));
 const HISTORY_FILE = /^vault-[0-9TZ-]+-v\d+\.json$/;
 
+// ------------------------------------------------------------ share prices
+// The page sends only ASX codes (never units or amounts: those stay encrypted), and
+// the server asks Yahoo Finance for each, keeping answers for 15 minutes. If Yahoo
+// can't be reached, the last price is returned marked stale. Codes are not logged.
+const QUOTE_TTL = 15 * 60e3;
+const quoteCache = new Map(); // code -> { at, q }
+
+async function fetchQuote(code) {
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${code}.AX?range=1d&interval=1d`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FinanceVault)', Accept: 'application/json' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (r.status === 404) return { error: 'Not found on the ASX' };
+  if (!r.ok) throw new Error(`Yahoo answered ${r.status}`);
+  const m = (await r.json())?.chart?.result?.[0]?.meta;
+  if (!m || typeof m.regularMarketPrice !== 'number') return { error: 'Not found on the ASX' };
+  const prev = m.chartPreviousClose ?? m.previousClose;
+  return {
+    price: m.regularMarketPrice,
+    prevClose: typeof prev === 'number' ? prev : null,
+    time: (m.regularMarketTime || 0) * 1000,
+    name: String(m.longName || m.shortName || '').slice(0, 120),
+  };
+}
+
+async function quoteFor(code) {
+  const c = quoteCache.get(code);
+  if (c && Date.now() - c.at < QUOTE_TTL) return c.q;
+  try {
+    const q = await fetchQuote(code);
+    quoteCache.set(code, { at: Date.now(), q });
+    return q;
+  } catch (e) {
+    if (c && c.q.price != null) return { ...c.q, stale: true };
+    return { error: 'Price not available right now', retry: true };
+  }
+}
+
 async function api(req, res, url) {
   const route = url.pathname;
   const ip = clientIp(req);
@@ -351,6 +392,15 @@ async function api(req, res, url) {
       return send(res, 200, { version: vault.version });
     }
     return send(res, 409, { error: 'Vault needs upgrading' });
+  }
+
+  if (route === '/api/quotes' && method === 'GET') {
+    if (!SHARE_PRICES) return send(res, 503, { error: 'Share prices are turned off on this server (SHARE_PRICES=off)' });
+    const codes = [...new Set((url.searchParams.get('codes') || '').toUpperCase().split(',').filter(Boolean))];
+    if (codes.length > 60 || !codes.every((c) => /^[A-Z0-9]{1,6}$/.test(c))) return send(res, 400, { error: 'Bad share codes' });
+    const quotes = {};
+    await Promise.all(codes.map(async (c) => { quotes[c] = await quoteFor(c); }));
+    return send(res, 200, { quotes });
   }
 
   if (route === '/api/version' && method === 'GET') {

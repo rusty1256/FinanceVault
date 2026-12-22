@@ -55,6 +55,7 @@ export function migrateData(d) {
   }
   d.income ??= [];
   d.sections ??= [];
+  migrateShares(d);
   // Logged actual spending: { id, date: 'YYYY-MM-DD', section, item, amount, note, by }
   d.entries = Array.isArray(d.entries) ? d.entries.filter((e) => e && typeof e.id === 'string') : [];
   for (const e of d.entries) {
@@ -399,4 +400,82 @@ export function fixedMonthly(it, monthKey, nowMonth = today().slice(0, 7)) {
   // The price at the end of the month (or today, for the current month).
   const p = priceAt(it, monthKey === nowMonth ? today() : monthKey + '-31');
   return Math.round((toYearly(p.amount, p.freq) / 12) * 100) / 100;
+}
+
+// ----------------------------------------------------------------- shares
+
+const okDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : today());
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const idList = (a) => (Array.isArray(a) ? a.filter((x) => x && typeof x === 'object' && typeof x.id === 'string') : []);
+
+export const cleanCode = (v) => String(v || '').toUpperCase().replace(/\.AX$/, '').replace(/[^A-Z0-9]/g, '').slice(0, 6);
+
+/** A share holding: { id, code (ASX), name, notes, trades, divs }. */
+export const newHolding = (code = '') => ({ id: uid(), code: cleanCode(code), name: '', notes: '', trades: [], divs: [] });
+
+/** Trades: { id, date, kind: 'buy'|'sell', units, price, fee }. Dividends: { id, date, amount, note }. */
+function migrateShares(d) {
+  d.shares = idList(d.shares);
+  for (const x of d.shares) {
+    x.code = cleanCode(x.code);
+    x.name ??= '';
+    x.notes ??= '';
+    x.trades = idList(x.trades);
+    for (const t of x.trades) {
+      t.kind = t.kind === 'sell' ? 'sell' : 'buy';
+      t.date = okDate(t.date);
+      t.units = num(t.units);
+      t.price = num(t.price);
+      t.fee = num(t.fee);
+    }
+    x.divs = idList(x.divs);
+    for (const v of x.divs) {
+      v.date = okDate(v.date);
+      v.amount = num(v.amount);
+      v.note ??= '';
+    }
+  }
+}
+
+/** Trades oldest first (same-day buys before sells, so selling what you bought that day works). */
+export const tradesInOrder = (x) => [...x.trades].sort((a, b) => a.date.localeCompare(b.date) || (a.kind === b.kind ? 0 : a.kind === 'buy' ? -1 : 1));
+
+/**
+ * Where a holding stands, using the average cost of the units held (fees included).
+ * quote: { price, prevClose } or null. Figures needing a price are null without one.
+ *   units, cost (of the units still held), avg, invested (all money put in),
+ *   realised (gain on units sold), divs, banked (realised + divs),
+ *   price, value, gain, gainPct (on units held), day, dayPct, total (gain + banked).
+ */
+export function holdingStats(x, quote) {
+  let units = 0, cost = 0, invested = 0, realised = 0, oversold = false;
+  for (const t of tradesInOrder(x)) {
+    const u = Math.max(0, t.units);
+    if (t.kind === 'buy') {
+      units += u;
+      cost += u * t.price + t.fee;
+      invested += u * t.price + t.fee;
+    } else {
+      const n = Math.min(u, units);
+      if (u > units + 1e-9) oversold = true;
+      const avg = units > 0 ? cost / units : 0;
+      realised += n * t.price - t.fee - avg * n;
+      cost -= avg * n;
+      units -= n;
+    }
+    if (units < 1e-9) { units = 0; cost = 0; }
+  }
+  const divs = x.divs.reduce((s, v) => s + v.amount, 0);
+  const price = typeof quote?.price === 'number' ? quote.price : null;
+  const prev = typeof quote?.prevClose === 'number' && quote.prevClose > 0 ? quote.prevClose : null;
+  const value = price == null ? null : units * price;
+  const gain = value == null ? null : value - cost;
+  return {
+    units, cost, avg: units ? cost / units : 0, invested, realised, divs, banked: realised + divs, oversold,
+    price, value, gain,
+    gainPct: gain != null && cost > 0 ? (gain / cost) * 100 : null,
+    day: price != null && prev != null ? units * (price - prev) : null,
+    dayPct: price != null && prev != null ? ((price - prev) / prev) * 100 : null,
+    total: (gain ?? 0) + realised + divs,
+  };
 }
