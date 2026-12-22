@@ -1102,8 +1102,8 @@ function setTab(t) {
 function phoneContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
-  if (tab === 'stocks') return sharesPhone();
-  return [kpis(), sharesOverview(), spendCard(), upcomingCard()];
+  if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard()];
+  return [kpis(), sharesOverview(), spendCard(), trendCard(), upcomingCard()];
 }
 
 // ---- Desktop: a slim rail of views down the left, one view at a time (the same
@@ -1155,8 +1155,8 @@ function deskContent() {
     return [...cards, addSectionBar()];
   }
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
-  if (tab === 'stocks') return [sharesCard()];
-  return [kpis(), sharesOverview(), spendCard(), upcomingCard()];
+  if (tab === 'stocks') return [sharesCard(), dividendCard(), valueCard()];
+  return [kpis(), sharesOverview(), spendCard(), trendCard(), upcomingCard()];
 }
 
 function sectionJump() {
@@ -1632,6 +1632,310 @@ function sharesKpis() {
     tile('Gain', gainEl(t.gain, t.gainPct), 'On the shares you hold'),
     tile('Today', gainEl(t.day, t.dayPct), 'Since yesterday\'s close'),
     tile('Sold + dividends', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
+}
+
+// ------------------------------------------------------------------ charts
+// Small hand-built SVG charts: one accent colour for the data, recessive grid,
+// a dashed reference line in the secondary text colour, a hover tooltip, and a
+// table view so nothing depends on seeing the chart.
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null && v !== false) el.setAttribute(k, v);
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return el;
+}
+/** Round up to a tidy axis maximum, with its tick step. */
+function niceMax(v) {
+  if (!(v > 0)) return { max: 1, step: 1 };
+  const raw = v / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  return { max: Math.ceil(v / step) * step, step };
+}
+const moneyShort = (n) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}m` : Math.abs(n) >= 1e4 ? `$${Math.round(n / 1e3)}k` : Math.abs(n) >= 1e3 ? `$${(n / 1e3).toFixed(1)}k` : `$${Math.round(n)}`);
+
+/** Chart frame with a tooltip and a chart / table switch. */
+function chartFrame(key, chart, table) {
+  const asTable = S.chartTable?.has(key);
+  return h('div', { class: 'chart' },
+    asTable ? table : chart,
+    h('div', { class: 'chart-foot' }, h('button', { class: 'link small', onclick: () => {
+      S.chartTable ??= new Set();
+      if (asTable) S.chartTable.delete(key); else S.chartTable.add(key);
+      render();
+    } }, asTable ? 'Show as chart' : 'Show as table')));
+}
+function showTip(wrap, x, y, lines) {
+  let tip = wrap.querySelector('.chart-tip');
+  if (!tip) { tip = h('div', { class: 'chart-tip', role: 'status' }); wrap.append(tip); }
+  tip.replaceChildren(...lines.map((l, i) => h('div', { class: i ? '' : 'tt-head' }, l)));
+  tip.hidden = false;
+  const w = wrap.clientWidth;
+  tip.style.left = Math.min(Math.max(8, x - tip.offsetWidth / 2), w - tip.offsetWidth - 8) + 'px';
+  tip.style.top = Math.max(0, y - tip.offsetHeight - 10) + 'px';
+}
+const hideTip = (wrap) => { const t = wrap.querySelector('.chart-tip'); if (t) t.hidden = true; };
+
+// ---- spending by month (Overview)
+
+/** What was spent in a month: logged spending plus fixed-price items not logged that month. */
+function monthSpend(key) {
+  const bySec = new Map();
+  let total = 0;
+  const add = (sid, v) => { bySec.set(sid, (bySec.get(sid) || 0) + v); total += v; };
+  const list = S.data.entries.filter((e) => e.date.startsWith(key));
+  for (const e of list) add(entryLoc(e).s?.id || '', amt(e));
+  const logged = new Set(list.map((e) => e.item).filter(Boolean));
+  for (const s of S.data.sections) for (const it of s.items) {
+    const v = logged.has(it.id) || excludedBy(it) ? 0 : fixedMonthly(it, key);
+    if (v > 0) add(s.id, v);
+  }
+  return { total, bySec };
+}
+
+function trendCard() {
+  const now = today().slice(0, 7);
+  const firsts = [...S.data.entries.map((e) => e.date.slice(0, 7)),
+    ...S.data.sections.flatMap((s) => s.items.filter((it) => it.fixed && it.fixedSince).map((it) => it.fixedSince))].sort();
+  if (!firsts.length) return null;
+  let start = shiftMonth(now, -11);
+  if (firsts[0] > start) start = firsts[0];
+  const months = [];
+  for (let k = start; k <= now; k = shiftMonth(k, 1)) months.push({ key: k, ...monthSpend(k) });
+  const budget = spendYearly() / 12;
+  const head = h('div', { class: 'card-head' }, h('h2', {}, 'Spending by month'),
+    h('span', { class: 'muted small' }, budget ? `Budget ${money(budget)} a month (today's budget)` : ''));
+  if (months.length < 2) {
+    return h('section', { class: 'card', id: 'card-trend' }, head,
+      h('p', { class: 'muted small pad' }, 'This fills in as you log spending: after a second month you will see each month against your budget here.'));
+  }
+
+  // Sections that went over their budget most often.
+  const overs = S.data.sections.map((s) => {
+    const b = sectionYearly(s) / 12;
+    const n = b > 0 ? months.filter((m) => m.key !== now && (m.bySec.get(s.id) || 0) > b + 0.005).length : 0;
+    return { s, n };
+  }).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 3);
+  const done = months.filter((m) => m.key !== now).length;
+
+  const W = isPhone ? 360 : 760, H = 220, L = 46, R = 8, T = 14, B = 26;
+  const { max, step } = niceMax(Math.max(budget, ...months.map((m) => m.total)) * 1.05);
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const band = (W - L - R) / months.length;
+  const bw = Math.min(24, band * 0.62);
+  const label = (k) => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, 1).toLocaleDateString('en-AU', { month: 'short' });
+  const grid = [];
+  for (let v = 0; v <= max + 1e-9; v += step) {
+    grid.push(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: v ? 'c-grid' : 'c-base' }),
+      svg('text', { x: L - 6, y: y(v) + 4, class: 'c-axis', 'text-anchor': 'end' }, moneyShort(v)));
+  }
+  const wrapRef = {};
+  const bars = months.map((m, i) => {
+    const x = L + band * i + (band - bw) / 2;
+    const top = y(m.total), base = y(0);
+    const hgt = Math.max(0, base - top);
+    const r = Math.min(4, hgt);
+    const d = hgt ? `M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${base} Z` : '';
+    const partial = m.key === now;
+    const tip = [monthLabel(m.key) + (partial ? ' (so far)' : ''), `Spent ${money(m.total)}`,
+      budget ? (m.total > budget ? `${money(m.total - budget)} over budget` : `${money(budget - m.total)} under budget`) : ''].filter(Boolean);
+    const enter = (e) => { const wrap = wrapRef.el; const rr = wrap.getBoundingClientRect(); const bb = e.currentTarget.getBoundingClientRect(); showTip(wrap, bb.left - rr.left + bb.width / 2, (top / H) * rr.height, tip); };
+    const g = svg('g', { class: 'c-col' + (partial ? ' partial' : ''), tabindex: '0', role: 'img', 'aria-label': tip.join(', ') },
+      d ? svg('path', { d, class: 'c-bar' }) : null,
+      svg('rect', { x: L + band * i, y: T, width: band, height: H - T - B, class: 'c-hit' }),
+      svg('text', { x: x + bw / 2, y: H - 8, class: 'c-axis', 'text-anchor': 'middle' }, label(m.key)));
+    g.addEventListener('mouseenter', enter); g.addEventListener('focus', enter);
+    g.addEventListener('mouseleave', () => hideTip(wrapRef.el)); g.addEventListener('blur', () => hideTip(wrapRef.el));
+    return g;
+  });
+  const ref = budget ? [svg('line', { x1: L, x2: W - R, y1: y(budget), y2: y(budget), class: 'c-ref' }),
+    svg('text', { x: W - R, y: y(budget) - 5, class: 'c-ref-label', 'text-anchor': 'end' }, `Budget ${moneyShort(budget)}`)] : [];
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'c-svg', role: 'group', 'aria-label': 'Spending by month' }, grid, bars, ref);
+  const wrap = h('div', { class: 'chart-wrap' }, plot);
+  wrapRef.el = wrap;
+  const table = h('div', { class: 'table-wrap' }, h('table', { class: 'chart-table' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Month'), h('th', { scope: 'col', class: 'num' }, 'Spent'), h('th', { scope: 'col', class: 'num' }, 'Against budget'))),
+    h('tbody', {}, months.map((m) => h('tr', {}, h('td', {}, monthLabel(m.key) + (m.key === now ? ' (so far)' : '')), h('td', { class: 'num' }, money(m.total)),
+      h('td', { class: 'num ' + (budget && m.total > budget ? 'neg' : '') }, budget ? (m.total > budget ? '+' : '−') + money(Math.abs(m.total - budget)).replace('-', '') : '–'))))));
+  return h('section', { class: 'card', id: 'card-trend' }, head,
+    h('div', { class: 'pad' }, chartFrame('trend', wrap, table),
+      overs.length ? h('p', { class: 'small trend-note' }, h('strong', {}, 'Over budget most often: '),
+        dots(overs.map((o) => `${o.s.name} (${o.n} of ${done} month${done === 1 ? '' : 's'})`))) : done ? h('p', { class: 'small muted trend-note' }, 'None of your budget sections went over in these months.') : null));
+}
+
+// ---- shares: history (weekly closes + dividends), value chart, dividend suggestions
+
+const SH = { hist: {}, busy: false, at: 0, range: '1y' }; // code -> { closes, divs } | { error }
+async function loadShareHistory(force = false) {
+  const codes = [...new Set(S.data.shares.map((x) => x.code).filter(Boolean))];
+  if (!codes.length || SH.busy || (!force && Date.now() - SH.at < 6 * 60 * 60 * 1000 && codes.every((c) => SH.hist[c]))) return;
+  SH.busy = true;
+  try {
+    await Promise.all(codes.map(async (c) => {
+      try { SH.hist[c] = await api('GET', '/history?code=' + encodeURIComponent(c)); } catch (e) { SH.hist[c] = { error: errorText(e) }; }
+    }));
+    SH.at = Date.now();
+  } finally { SH.busy = false; }
+  if (S.data) render();
+}
+
+const dayMs = 86400000;
+const isoOf = (ms) => isoDate(new Date(ms));
+/** Units of a holding held at the end of a date (ISO). */
+const unitsOn = (x, iso) => tradesInOrder(x).filter((t) => t.date <= iso).reduce((u, t) => Math.max(0, u + (t.kind === 'buy' ? 1 : -1) * Math.max(0, t.units)), 0);
+
+/** Dividends Yahoo reports that you were holding for, and haven't recorded or dismissed. */
+function dividendSuggestions() {
+  const out = [];
+  for (const x of S.data.shares) {
+    const divs = SH.hist[x.code]?.divs;
+    if (!divs?.length) continue;
+    const firstBuy = tradesInOrder(x).find((t) => t.kind === 'buy')?.date;
+    if (!firstBuy) continue;
+    const used = new Set();
+    for (const [ms, per] of divs) {
+      const ex = isoOf(ms);
+      if (ex <= firstBuy || (x.skipDivs || []).includes(ex)) continue;
+      // Shares bought on or after the ex-date don't get that dividend.
+      const units = unitsOn(x, isoOf(ms - dayMs));
+      if (!(units > 0)) continue;
+      // Already recorded: a dividend dated from a week before the ex-date to 75 days after.
+      const lo = isoOf(ms - 7 * dayMs), hi = isoOf(ms + 75 * dayMs);
+      const match = x.divs.find((v) => !used.has(v.id) && v.date >= lo && v.date <= hi);
+      if (match) { used.add(match.id); continue; }
+      out.push({ x, ex, per, units, amount: Math.round(per * units * 100) / 100 });
+    }
+  }
+  return out.sort((a, b) => b.ex.localeCompare(a.ex));
+}
+
+const perShare = (p) => '$' + p.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const addSuggestedDiv = (d) => d.x.divs.push({ id: uid(), date: d.ex, amount: d.amount, note: `${fmtUnits(d.units)} × ${perShare(d.per)} (ex-dividend date)` });
+
+function dividendCard() {
+  const list = dividendSuggestions();
+  if (!list.length) return null;
+  return h('section', { class: 'card', id: 'card-divs' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Dividends to add'),
+      h('span', { class: 'muted small' }, 'Paid while you held the shares, from the ASX via Yahoo. Check the amount against your statement.'),
+      h('div', { class: 'spacer' }),
+      list.length > 1 ? h('button', { onclick: () => {
+        if (!confirm(`Add all ${list.length} dividends (${money(list.reduce((t, d) => t + d.amount, 0))})?`)) return;
+        for (const d of list) addSuggestedDiv(d);
+        changed(); render();
+      } }, `Add all ${list.length}`) : null),
+    h('div', { class: 'div-list' }, list.slice(0, 12).map((d) => h('div', { class: 'div-row' },
+      h('div', { class: 'div-text' },
+        h('strong', {}, d.x.code), ' ',
+        h('span', {}, `${money(d.amount)}`),
+        h('span', { class: 'muted small' }, ` · ${fmtUnits(d.units)} shares × ${perShare(d.per)} · ex-dividend ${fmtYmd(d.ex)}`)),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'primary', onclick: () => { addSuggestedDiv(d); changed(); render(); } }, 'Add'),
+        h('button', { onclick: () => { d.x.skipDivs = [...(d.x.skipDivs || []), d.ex]; changed(); render(); } }, 'Not this one'))))),
+    list.length > 12 ? h('p', { class: 'muted small pad' }, `and ${list.length - 12} older ones.`) : null);
+}
+
+/** Weekly value of everything you held, and what those shares cost you. */
+function valueSeries() {
+  const holdings = S.data.shares.filter((x) => x.trades.length && SH.hist[x.code]?.closes?.length);
+  if (!holdings.length) return null;
+  const first = holdings.map((x) => tradesInOrder(x)[0].date).sort()[0];
+  const from = { '1y': shiftMonth(today().slice(0, 7), -12) + '-01', '3y': shiftMonth(today().slice(0, 7), -36) + '-01', all: first }[SH.range] || first;
+  const start = Date.parse((from > first ? from : first) + 'T00:00:00');
+  const weeks = [];
+  for (let t = start; t <= Date.now(); t += 7 * dayMs) weeks.push(t);
+  weeks.push(Date.now());
+  const closeAt = (x, t) => { const c = SH.hist[x.code].closes; let v = null; for (const [ct, p] of c) { if (ct > t) break; v = p; } return v ?? c[0]?.[1] ?? null; };
+  const pts = weeks.map((t) => {
+    const iso = isoOf(t);
+    let value = 0, cost = 0;
+    for (const x of holdings) {
+      const part = { ...x, trades: x.trades.filter((tr) => tr.date <= iso), divs: [] };
+      if (!part.trades.length) continue;
+      const st = holdingStats(part, null);
+      if (!st.units) continue;
+      const last = t === weeks.at(-1) ? (quoteOf(x)?.price ?? closeAt(x, t)) : closeAt(x, t);
+      value += st.units * (last || 0);
+      cost += st.cost;
+    }
+    return { t, value, cost };
+  });
+  return pts;
+}
+
+function valueCard() {
+  if (!S.data.shares.length) return null;
+  loadShareHistory();
+  const pts = valueSeries();
+  const head = h('div', { class: 'card-head' }, h('h2', {}, 'Value over time'),
+    h('div', { class: 'spacer' }),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' }, [['1y', '1 year'], ['3y', '3 years'], ['all', 'All']].map(([k, l]) =>
+      h('button', { class: SH.range === k ? 'on' : '', 'aria-pressed': String(SH.range === k), onclick: () => { SH.range = k; render(); } }, l))));
+  if (!pts) {
+    return h('section', { class: 'card', id: 'card-value' }, head,
+      h('p', { class: 'muted small pad' }, SH.busy || !Object.keys(SH.hist).length ? 'Loading price history…' : 'No price history for your shares yet.'));
+  }
+  const W = isPhone ? 360 : 760, H = 230, L = 52, R = 70, T = 14, B = 26;
+  const { max, step } = niceMax(Math.max(...pts.map((p) => Math.max(p.value, p.cost))) * 1.05);
+  const t0 = pts[0].t, t1 = pts.at(-1).t;
+  const X = (t) => L + (W - L - R) * ((t - t0) / Math.max(1, t1 - t0));
+  const Y = (v) => T + (H - T - B) * (1 - v / max);
+  const path = (key, stepped) => pts.map((p, i) => {
+    const cmd = i ? 'L' : 'M';
+    if (stepped && i) return `H${X(p.t).toFixed(1)}V${Y(p[key]).toFixed(1)}`;
+    return `${cmd}${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`;
+  }).join('');
+  const grid = [];
+  for (let v = 0; v <= max + 1e-9; v += step) {
+    grid.push(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: v ? 'c-grid' : 'c-base' }),
+      svg('text', { x: L - 6, y: Y(v) + 4, class: 'c-axis', 'text-anchor': 'end' }, moneyShort(v)));
+  }
+  const span = t1 - t0;
+  const ticks = [];
+  const d0 = new Date(t0);
+  for (let m = 0; m < 200; m += span > 2.5 * 365 * dayMs ? 12 : span > 400 * dayMs ? 3 : 1) {
+    const d = new Date(d0.getFullYear(), d0.getMonth() + m + 1, 1);
+    if (d.getTime() > t1) break;
+    ticks.push(svg('text', { x: X(d.getTime()), y: H - 8, class: 'c-axis', 'text-anchor': 'middle' },
+      d.toLocaleDateString('en-AU', span > 2.5 * 365 * dayMs ? { year: 'numeric' } : { month: 'short', year: '2-digit' })));
+  }
+  const last = pts.at(-1);
+  const endLabels = [
+    svg('text', { x: W - R + 6, y: Y(last.value) + 4, class: 'c-end' }, 'Worth'),
+    svg('text', { x: W - R + 6, y: Y(last.cost) + 4 + (Math.abs(Y(last.cost) - Y(last.value)) < 14 ? (last.cost < last.value ? 10 : -10) : 0), class: 'c-end muted-fill' }, 'You paid'),
+  ];
+  const cross = svg('line', { x1: 0, x2: 0, y1: T, y2: H - B, class: 'c-cross', visibility: 'hidden' });
+  const dot = svg('circle', { r: 4, class: 'c-dot', visibility: 'hidden' });
+  const hit = svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B, class: 'c-hit' });
+  const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'c-svg', role: 'img', 'aria-label': `Value of your shares over time: now ${money(last.value)}, you paid ${money(last.cost)}` },
+    grid, ticks, svg('path', { d: path('cost', true), class: 'c-ref-line' }), svg('path', { d: path('value'), class: 'c-line' }), endLabels, cross, dot, hit);
+  const wrap = h('div', { class: 'chart-wrap' }, plot);
+  const move = (e) => {
+    const rr = plot.getBoundingClientRect();
+    const sx = ((e.clientX - rr.left) / rr.width) * W;
+    const t = t0 + ((sx - L) / (W - L - R)) * (t1 - t0);
+    let p = pts[0];
+    for (const q of pts) if (Math.abs(q.t - t) < Math.abs(p.t - t)) p = q;
+    for (const el of [cross]) { el.setAttribute('x1', X(p.t)); el.setAttribute('x2', X(p.t)); el.setAttribute('visibility', 'visible'); }
+    dot.setAttribute('cx', X(p.t)); dot.setAttribute('cy', Y(p.value)); dot.setAttribute('visibility', 'visible');
+    const g = p.value - p.cost;
+    showTip(wrap, (X(p.t) / W) * rr.width, (Y(p.value) / H) * rr.height, [
+      new Date(p.t).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }),
+      `Worth ${money(p.value)}`, `You paid ${money(p.cost)}`, `${g >= 0 ? 'Up' : 'Down'} ${money(Math.abs(g))}`]);
+  };
+  hit.addEventListener('mousemove', move);
+  hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); hideTip(wrap); });
+  // Table view: month ends.
+  const monthly = pts.filter((p, i) => i === pts.length - 1 || new Date(pts[i + 1].t).getMonth() !== new Date(p.t).getMonth());
+  const table = h('div', { class: 'table-wrap' }, h('table', { class: 'chart-table' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Date'), h('th', { scope: 'col', class: 'num' }, 'Worth'), h('th', { scope: 'col', class: 'num' }, 'You paid'), h('th', { scope: 'col', class: 'num' }, 'Up / down'))),
+    h('tbody', {}, [...monthly].reverse().map((p) => h('tr', {}, h('td', {}, new Date(p.t).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })),
+      h('td', { class: 'num' }, money(p.value)), h('td', { class: 'num' }, money(p.cost)), h('td', { class: 'num' }, gainEl(p.value - p.cost, null)))))));
+  return h('section', { class: 'card', id: 'card-value' }, head,
+    h('div', { class: 'pad' }, chartFrame('value', wrap, table),
+      h('p', { class: 'small muted trend-note' }, 'Weekly closing prices. "You paid" is what the shares you held at the time cost you (average cost, with brokerage).')));
 }
 
 /** Shares totals on the Overview, when there are any holdings. */

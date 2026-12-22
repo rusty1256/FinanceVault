@@ -429,6 +429,8 @@ function migrateShares(d) {
       t.fee = num(t.fee);
     }
     x.divs = idList(x.divs);
+    // Ex-dividend dates of suggested dividends you chose not to add.
+    x.skipDivs = Array.isArray(x.skipDivs) ? x.skipDivs.filter((v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) : [];
     for (const v of x.divs) {
       v.date = okDate(v.date);
       v.amount = num(v.amount);
