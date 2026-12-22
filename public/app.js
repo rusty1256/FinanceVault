@@ -135,6 +135,8 @@ const myName = () => S.users.find((u) => u.id === S.me.id)?.name || '';
 // is never stored.
 
 const APP = window.FinanceVaultApp;
+/** The Android app's version (it adds FinanceVaultApp/<version> to its user agent), or '' in a browser. */
+const APP_VERSION = APP ? (/FinanceVaultApp\/([\w.-]+)/.exec(navigator.userAgent)?.[1] || '') : '';
 const bioCapable = typeof APP?.bioStatus === 'function';
 const BIO_ASKED_KEY = 'financevault:bioAsked';
 const MANUAL_LOCK_KEY = 'financevault:manualLock';
@@ -712,7 +714,8 @@ function priceChange(it) {
 
 function topbar() {
   return h('header', { class: 'topbar' },
-    h('div', { class: 'brand' }, h('span', { class: 'lock-icon', 'aria-hidden': 'true' }), 'FinanceVault'),
+    h('div', { class: 'brand' }, h('span', { class: 'lock-icon', 'aria-hidden': 'true' }), 'FinanceVault',
+      APP_VERSION ? h('span', { class: 'ver', title: 'Android app version' }, 'v' + APP_VERSION) : null),
     h('span', { id: 'status', class: 'status ' + S.status.kind }, S.status.text),
     h('div', { class: 'spacer' }),
     h('span', { class: 'muted small who' }, myName()),
@@ -2219,9 +2222,12 @@ function renderSettings() {
     bioSettings(),
 
     // Only inside the Android app, which provides window.FinanceVaultApp.
-    window.FinanceVaultApp?.openConnectionSettings ? h('fieldset', {}, h('legend', {}, 'App connection'),
-      h('p', { class: 'small muted' }, 'Change the server address, or sign this phone out of Tailscale.'),
-      h('button', { onclick: () => window.FinanceVaultApp.openConnectionSettings() }, 'Connection settings')) : null,
+    window.FinanceVaultApp?.openConnectionSettings ? h('fieldset', {}, h('legend', {}, 'App'),
+      h('p', { class: 'small muted' }, APP_VERSION ? `FinanceVault for Android, version ${APP_VERSION}.` : null,
+        ' Connection settings change the server address or sign this phone out of Tailscale.'),
+      h('div', { class: 'btn-row' },
+        typeof APP.checkForUpdates === 'function' ? h('button', { class: 'primary', onclick: () => APP.checkForUpdates() }, 'Check for updates') : null,
+        h('button', { onclick: () => window.FinanceVaultApp.openConnectionSettings() }, 'Connection settings'))) : null,
 
     h('fieldset', {}, h('legend', {}, 'Backup'),
       h('p', { class: 'small muted' }, 'A downloaded backup is encrypted and opens with your password at the time you made it.'),
