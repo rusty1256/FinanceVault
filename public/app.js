@@ -1057,7 +1057,7 @@ function sectionCard(s) {
 
 const PHONE_MQ = matchMedia('(max-width: 760px)');
 let isPhone = PHONE_MQ.matches;
-PHONE_MQ.addEventListener('change', (e) => { isPhone = e.matches; if (S.data) render(); });
+PHONE_MQ.addEventListener('change', (e) => { isPhone = e.matches; applyTextSize(); if (S.data) render(); });
 const TAB_KEY = 'financevault:tab';
 const TABS = [['overview', 'Overview'], ['budget', 'Budget'], ['plan', 'Plan'], ['stocks', 'Stocks']];
 let tab = TABS.some(([k]) => k === localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'overview';
@@ -2906,7 +2906,7 @@ function applyTheme(t = localStorage.getItem(THEME_KEY) || 'system') {
 }
 applyTheme();
 
-// Text size scales the whole page with CSS zoom, chosen per device. Screen
+// Text size scales the whole page with CSS zoom, chosen per computer (not used on the phone layout). Screen
 // measurements (getBoundingClientRect, innerWidth, scroll) come back zoomed, while
 // offsetWidth and style px are not, so code that mixes them divides by textZoom.
 const TEXT_SIZE_KEY = 'financevault:textSize';
@@ -2914,8 +2914,8 @@ const TEXT_SIZES = [['1', 'Normal', '100%'], ['1.15', 'Large', '115%'], ['1.3', 
 let textZoom = 1;
 function applyTextSize(z = localStorage.getItem(TEXT_SIZE_KEY) || '1') {
   if (!TEXT_SIZES.some(([k]) => k === z)) z = '1';
-  textZoom = Number(z);
-  document.documentElement.style.setProperty('--zoom', z);
+  textZoom = isPhone ? 1 : Number(z); // the phone layout is already sized for reading
+  document.documentElement.style.setProperty('--zoom', String(textZoom));
 }
 applyTextSize();
 
@@ -3566,7 +3566,7 @@ function renderSettings() {
             'aria-label': 'Theme', value: localStorage.getItem(THEME_KEY) || 'system',
             onchange: (e) => { localStorage.setItem(THEME_KEY, e.target.value); applyTheme(e.target.value); },
           }, THEMES.map(([k, label]) => h('option', { value: k }, label)))),
-        row('Text size', 'Makes everything bigger, for reading from further away. Your browser zoom (Ctrl and +) works too.',
+        isPhone ? null : row('Text size', 'Makes everything bigger, for reading from further away. Your browser zoom (Ctrl and +) works too.',
           h('div', { class: 'seg text-size', role: 'radiogroup', 'aria-label': 'Text size' },
             TEXT_SIZES.map(([k, label, pct]) => {
               const on = String(textZoom) === String(Number(k));

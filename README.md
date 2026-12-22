@@ -26,7 +26,7 @@ A self-hosted, password-locked household budget that replaces a budgeting spread
 - **Bill reminders (Android app).** Settings → Preferences → **Bill reminders** chooses, per phone, which bills get a notification (by default, ones with a due date that are not fixed price), how many days before, the time, and whether amounts show. Bills already logged in Spending are skipped.
 - **Drag to reorder.** On a computer, drag budget rows to reorder them or move them into another group or section, and drag a section by its ⠿ handle.
 - **Light or dark.** Settings → Preferences → **Theme**, per device, or follow the device.
-- **Text size.** Settings → Preferences → **Text size**: Normal, Large (115%) or Extra large (130%), per device, for reading from further away. It enlarges the whole page.
+- **Text size.** Settings → Preferences → **Text size**: Normal, Large (115%) or Extra large (130%), per computer, for reading from further away. It enlarges the whole page. The phone layout stays at normal size.
 - **Update notice.** The server checks GitHub for a newer image every 6 hours and shows it in Settings → About and on the rail. Set `UPDATE_CHECK=off` to stop it.
 - **Offset table.** Compares what you actually transfer with what each bucket needs, alongside income and net.
 - **By account.** Shows what each account (Joint, Personal, …) needs per week against what's transferred into it.
