@@ -247,19 +247,18 @@ function offerBio() {
   return true;
 }
 
-function bioSettings() {
+function bioRow(row) {
   if (!bioCapable) return null;
   const st = bioStatus();
-  const msg = h('p', { class: 'small' });
-  return h('fieldset', {}, h('legend', {}, 'Fingerprint unlock (this phone)'),
-    !st.available
-      ? h('p', { class: 'small muted' }, 'Set up a fingerprint or screen lock on this phone to use this. It needs Android 11 or newer.')
-      : st.saved
-        ? [h('p', { class: 'small' }, `On${st.name ? ` for ${st.name}` : ''}. The app asks for your fingerprint when it opens.`),
-          h('button', { onclick: () => { APP.bioClear(); localStorage.setItem(BIO_ASKED_KEY, '1'); renderSettings(); } }, 'Turn off')]
-        : [h('p', { class: 'small muted' }, 'Unlock with your fingerprint or the phone\'s screen lock instead of typing your password.'),
-          h('button', { onclick: async () => { msg.textContent = ''; const e = await turnOnBio(); if (e) msg.textContent = e; renderSettings(); } }, 'Turn on')],
-    msg);
+  const msg = h('p', { class: 'small error' });
+  const title = 'Fingerprint unlock (this phone)';
+  if (!st.available) return row(title, 'Set up a fingerprint or screen lock on this phone to use this. It needs Android 11 or newer.', null);
+  return h('div', {}, st.saved
+    ? row(title, `On${st.name ? ` for ${st.name}` : ''}. The app asks for your fingerprint when it opens.`,
+      h('button', { onclick: () => { APP.bioClear(); localStorage.setItem(BIO_ASKED_KEY, '1'); renderSettings(); } }, 'Turn off'))
+    : row(title, 'Unlock with your fingerprint or the phone\'s screen lock instead of typing your password.',
+      h('button', { onclick: async () => { msg.textContent = ''; const e = await turnOnBio(); if (e) msg.textContent = e; renderSettings(); } }, 'Turn on')),
+  msg);
 }
 
 // ------------------------------------------------------------------ gate
@@ -457,6 +456,7 @@ function enterApp() {
   if (!offerBio() && start === 'log') openLog();
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
+  loadAbout();
   // Share prices: on opening, then every few minutes while the app is on screen.
   refreshQuotes();
   setInterval(() => { if (!document.hidden) refreshQuotes(); }, 60e3);
@@ -1081,6 +1081,12 @@ const NAV_ICON = {
   stocks: 'M3 17l6-6 4 4 8-8M15 7h6v6',
   settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
+  signin: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  prefs: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  tags: 'M3 12V4h8l10 10-8 8zM7.5 7.5h.01',
+  backups: 'M4 7h16v13H4zM3 4h18v3H3zM10 11h4',
+  data: 'M7 4v13M3 13l4 4 4-4M17 20V7M13 11l4-4 4 4',
+  about: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5h.01',
 };
 function navIcon(k) {
   const NS = 'http://www.w3.org/2000/svg';
@@ -1103,7 +1109,9 @@ function rail() {
     TABS.map(([k, label]) => btn(k, label, () => setTab(k), tab === k)),
     h('div', { class: 'spacer' }),
     btn('settings', 'Settings', openSettings),
-    btn('lock', 'Lock', () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); }));
+    btn('lock', 'Lock', () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); }),
+    SERVER.version ? h('button', { class: 'rail-ver', title: 'About this version', onclick: () => { setPane = 'about'; openSettings(); } },
+      SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version) : null);
 }
 
 function deskContent() {
@@ -2097,6 +2105,12 @@ function byTagCard() {
 
 // ---------------------------------------------------------------- settings
 
+const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
+let setPane = 'signin';
+/** This server's build (from /api/about): version, commit, built, sharePrices. */
+let SERVER = {};
+const loadAbout = () => api('GET', '/about').then((a) => { SERVER = a; if (S.data) render(); if ($('settings').open) renderSettings(); }).catch(() => {});
+
 function openSettings() {
   renderSettings();
   $('settings').showModal();
@@ -2182,6 +2196,8 @@ function renderSettings() {
   // --- history
   const historyBox = h('div', { class: 'history-list' });
   const loadHistory = async () => {
+    if (historyBox.dataset.loading) return;
+    historyBox.dataset.loading = '1';
     historyBox.replaceChildren(h('p', { class: 'muted small' }, 'Loading…'));
     try {
       const { history } = await api('GET', '/history');
@@ -2206,13 +2222,13 @@ function renderSettings() {
   };
 
   // --- tags
-  const tagRows = d.tags.map((t, idx) => h('div', { class: 'tag-row' },
+  const tagRows = d.tags.map((t, idx) => h('div', { class: 'tag-row' + (t.cancel ? ' is-cancel' : '') },
     h('input', { type: 'color', value: t.color, 'aria-label': 'Colour', onchange: (e) => { t.color = e.target.value; changed(); render(); } }),
     h('input', { type: 'text', value: t.name, 'aria-label': 'Tag name', onchange: (e) => { t.name = e.target.value.trim() || 'Tag'; changed(); render(); } }),
     h('label', { class: 'tag-excl', title: 'Items with this tag still show in their section, but are not added to any totals or budgets.' },
-      h('input', { type: 'checkbox', checked: t.exclude || t.cancel, disabled: t.cancel, onchange: (e) => { t.exclude = e.target.checked; changed(); render(); } }), 'Leave out of totals'),
+      h('input', { type: 'checkbox', checked: t.exclude || t.cancel, disabled: t.cancel, onchange: (e) => { t.exclude = e.target.checked; changed(); render(); } }), h('span', { class: 'm-only' }, 'Leave out of totals')),
     h('label', { class: 'tag-excl', title: 'Cancelled: items keep their values but are left out of the totals and hidden, unless "Show cancelled items" is ticked.' },
-      h('input', { type: 'checkbox', checked: t.cancel, onchange: (e) => { t.cancel = e.target.checked; changed(); render(); renderSettings(); } }), 'Cancelled'),
+      h('input', { type: 'checkbox', checked: t.cancel, onchange: (e) => { t.cancel = e.target.checked; changed(); render(); renderSettings(); } }), h('span', { class: 'm-only' }, 'Cancelled')),
     h('button', {
       class: 'icon', title: 'Delete tag', 'aria-label': 'Delete tag',
       onclick: () => {
@@ -2224,7 +2240,7 @@ function renderSettings() {
 
   // --- backup / restore / import / export
   const restoreFile = h('input', { type: 'file', accept: '.json,application/json' });
-  const restorePw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Password the backup was made with' });
+  const restorePw = h('input', { type: 'password', autocomplete: 'off' });
   const paste = h('textarea', { rows: '5', spellcheck: 'false', placeholder: 'Paste spreadsheet cells here' });
 
   const backup = async () => {
@@ -2263,85 +2279,104 @@ function renderSettings() {
     }
   };
 
+  // ---- layout: a list of sections on the left, the chosen one on the right.
+  const card = (title, desc, ...kids) => h('section', { class: 'set-card' },
+    title ? h('h3', {}, title) : null, desc ? h('p', { class: 'set-desc' }, desc) : null, ...kids);
+  const row = (title, desc, control) => h('div', { class: 'set-row' },
+    h('div', { class: 'set-row-text' }, h('div', { class: 'set-row-title' }, title), desc ? h('div', { class: 'set-desc' }, desc) : null),
+    h('div', { class: 'set-row-control' }, control));
+  const field = (label, input) => h('label', { class: 'set-field' }, h('span', {}, label), input);
+
+  const panes = {
+    signin: () => [
+      card('Your sign-in', 'Change your name or password. Your current password is needed for either.',
+        h('form', { onsubmit: changeMe, class: 'set-form' },
+          h('div', { class: 'set-grid' },
+            field('Name', meName), field('Current password', pwCur),
+            field('New password', pwNew), field('Confirm new password', pwNew2)),
+          h('div', { class: 'btn-row' }, h('button', { type: 'submit', class: 'primary' }, 'Save')),
+          msg('pw-msg'))),
+      card('People', 'Everyone signs in with their own name and password. All passwords open the same encrypted data.',
+        people,
+        h('form', { onsubmit: addPerson, class: 'set-form' },
+          h('div', { class: 'set-subtitle' }, 'Add a person'),
+          h('div', { class: 'set-grid three' },
+            field('Name', addName), field('Their password', addPw), field('Confirm their password', addPw2)),
+          h('div', { class: 'btn-row' }, h('button', { type: 'submit' }, 'Add person'))),
+        msg('people-msg'))],
+
+    prefs: () => [
+      card('Security', null,
+        row('Auto-lock', 'Locks FinanceVault after this many minutes without use. Applies to everyone.',
+          h('label', { class: 'inline' },
+            h('input', {
+              type: 'number', min: '1', max: '240', class: 'narrow', 'aria-label': 'Minutes', value: d.settings.idleMinutes,
+              onchange: (e) => { d.settings.idleMinutes = Math.min(240, Math.max(1, parseInt(e.target.value, 10) || 10)); e.target.value = d.settings.idleMinutes; changed(); },
+            }), 'minutes')),
+        bioRow(row)),
+      card('This device', 'These only change the device you are using now.',
+        row('Start screen', 'What opens after unlocking, e.g. straight into Log spending on a phone.',
+          h('select', {
+            id: 'start-screen', 'aria-label': 'Start screen', value: startScreen(),
+            onchange: (e) => localStorage.setItem(START_KEY, e.target.value),
+          }, START_OPTIONS.map(([k, label]) => h('option', { value: k }, label)))),
+        row('Show cancelled items', 'Show items with a Cancelled tag in the budget. They are never counted in totals.',
+          h('input', { type: 'checkbox', class: 'switch', id: 'show-cancelled', 'aria-label': 'Show cancelled items', checked: showCancelled, onchange: (e) => { setShowCancelled(e.target.checked); render(); } })))],
+
+    tags: () => [
+      card(null, 'Colour-code items. "Leave out of totals" keeps an item visible but stops it counting. "Cancelled" also hides it.',
+        d.tags.length ? h('div', { class: 'tag-table' },
+          h('div', { class: 'tag-head' }, h('span', {}, 'Colour'), h('span', {}, 'Name'), h('span', {}, 'Leave out of totals'), h('span', {}, 'Cancelled'), h('span')),
+          tagRows) : h('p', { class: 'set-desc' }, 'No tags yet.'),
+        h('div', { class: 'btn-row' }, h('button', {
+          onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },
+        }, '+ Add tag')))],
+
+    backups: () => {
+      loadHistory();
+      return [
+        card('Download a backup', 'Saves an encrypted copy to this device. It opens with the password you have when you make it.',
+          h('div', { class: 'btn-row' }, h('button', { class: 'primary', onclick: backup }, 'Download encrypted backup'))),
+        card('Restore a backup', 'Replaces everything with a backup file. Also takes files from the server\'s backups folder. You can undo it.',
+          h('div', { class: 'set-grid' }, field('Backup file', restoreFile), field('Password it was made with', restorePw)),
+          h('div', { class: 'btn-row' }, h('button', { onclick: restore }, 'Restore')),
+          msg('restore-msg')),
+        card('Earlier versions', 'The server keeps recent versions, encrypted. Going back to one is a normal change, so you can undo it.',
+          historyBox, msg('history-msg'))];
+    },
+
+    data: () => [
+      card('Import from a spreadsheet', 'Copy cells from Excel or Google Sheets and paste them here. This replaces your budget; logged spending is kept.',
+        paste, h('div', { class: 'btn-row' }, h('button', { onclick: importPaste }, 'Import and replace')), msg('import-msg')),
+      card('Export', 'A spreadsheet file of every item and its amounts. The file is not encrypted.',
+        h('div', { class: 'btn-row' }, h('button', { onclick: exportCsv }, 'Export CSV')))],
+
+    about: () => [
+      card('FinanceVault', null,
+        row('Version', SERVER.version === 'dev' ? 'Running from source, not a built image.' : SERVER.built ? 'Built ' + fmtDateTime(SERVER.built) : null,
+          h('strong', { class: 'set-value' }, SERVER.version ? (SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version) : '…')),
+        SERVER.commit ? row('Change', 'The exact code this server is running.',
+          h('a', { href: `https://github.com/rusty1256/FinanceVault/commit/${SERVER.commit}`, target: '_blank', rel: 'noopener' }, SERVER.commit)) : null,
+        row('Share prices', SERVER.sharePrices === false ? 'Turned off on this server (SHARE_PRICES=off).' : 'From the ASX via Yahoo Finance, about 20 minutes delayed.',
+          h('span', { class: 'set-value' }, SERVER.sharePrices === false ? 'Off' : 'On')),
+        row('Updates', 'Update the container on your server (Docker → Check for Updates) to get new versions.',
+          h('a', { href: 'https://github.com/rusty1256/FinanceVault/commits/main', target: '_blank', rel: 'noopener' }, 'What\'s new'))),
+      // Only inside the Android app, which provides window.FinanceVaultApp.
+      APP?.openConnectionSettings ? card('Android app', null,
+        row('App version', null, h('strong', { class: 'set-value' }, APP_VERSION ? 'v' + APP_VERSION : 'unknown')),
+        h('div', { class: 'btn-row' },
+          typeof APP.checkForUpdates === 'function' ? h('button', { class: 'primary', onclick: () => APP.checkForUpdates() }, 'Check for updates') : null,
+          h('button', { onclick: () => APP.openConnectionSettings() }, 'Connection settings')),
+        h('p', { class: 'set-desc' }, 'Connection settings change the server address or sign this phone out of Tailscale.')) : null],
+  };
+  if (!panes[setPane]) setPane = 'signin';
+  const pick = (k) => { setPane = k; renderSettings(); $('settings-body').querySelector('.set-pane').scrollTop = 0; $('settings-body').querySelector('.set-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
+
   $('settings-body').replaceChildren(
-    h('fieldset', {}, h('legend', {}, 'People'),
-      h('p', { class: 'small muted' }, 'Everyone signs in with their own name and password. All passwords open the same encrypted data.'),
-      people,
-      h('form', { onsubmit: addPerson, class: 'stack top-gap' },
-        h('strong', { class: 'small' }, 'Add a person'),
-        h('label', {}, 'Name', addName),
-        h('label', {}, 'Their password', addPw),
-        h('label', {}, 'Confirm their password', addPw2),
-        h('button', { type: 'submit' }, 'Add person')),
-      msg('people-msg')),
-
-    h('fieldset', {}, h('legend', {}, 'Your sign-in'),
-      h('form', { onsubmit: changeMe, class: 'stack' },
-        h('label', {}, 'Name', meName),
-        h('label', {}, 'Current password', pwCur),
-        h('label', {}, 'New password', pwNew),
-        h('label', {}, 'Confirm new password', pwNew2),
-        h('button', { type: 'submit' }, 'Save'),
-        msg('pw-msg'))),
-
-    h('fieldset', {}, h('legend', {}, 'History'),
-      h('p', { class: 'small muted' }, 'The server keeps the last versions (encrypted). Restoring one is a normal change, so it can be undone.'),
-      h('button', { onclick: loadHistory }, 'Show earlier versions'),
-      historyBox,
-      msg('history-msg')),
-
-    h('fieldset', {}, h('legend', {}, 'Start screen (this device)'),
-      h('label', { class: 'stack' }, 'After unlocking, open',
-        h('select', {
-          id: 'start-screen', value: startScreen(),
-          onchange: (e) => localStorage.setItem(START_KEY, e.target.value),
-        }, START_OPTIONS.map(([k, label]) => h('option', { value: k }, label)))),
-      h('p', { class: 'small muted' }, 'Only changes this device, so a phone can go straight to logging spending.')),
-
-    h('fieldset', {}, h('legend', {}, 'Auto-lock'),
-      h('label', { class: 'inline' }, 'Lock after',
-        h('input', {
-          type: 'number', min: '1', max: '240', class: 'narrow', value: d.settings.idleMinutes,
-          onchange: (e) => { d.settings.idleMinutes = Math.min(240, Math.max(1, parseInt(e.target.value, 10) || 10)); e.target.value = d.settings.idleMinutes; changed(); },
-        }), 'minutes of inactivity')),
-
-    h('fieldset', {}, h('legend', {}, 'Tags'),
-      tagRows,
-      h('label', { class: 'tag-excl show-cancelled', title: 'Only changes this device.' },
-        h('input', { type: 'checkbox', id: 'show-cancelled', checked: showCancelled, onchange: (e) => { setShowCancelled(e.target.checked); render(); } }),
-        'Show cancelled items (this device)'),
-      h('button', {
-        class: 'link',
-        onclick: () => { d.tags.push({ id: uid(), name: 'New tag', color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); changed(); render(); renderSettings(); },
-      }, '+ Add tag')),
-
-    bioSettings(),
-
-    // Only inside the Android app, which provides window.FinanceVaultApp.
-    window.FinanceVaultApp?.openConnectionSettings ? h('fieldset', {}, h('legend', {}, 'App'),
-      h('p', { class: 'small muted' }, APP_VERSION ? `FinanceVault for Android, version ${APP_VERSION}.` : null,
-        ' Connection settings change the server address or sign this phone out of Tailscale.'),
-      h('div', { class: 'btn-row' },
-        typeof APP.checkForUpdates === 'function' ? h('button', { class: 'primary', onclick: () => APP.checkForUpdates() }, 'Check for updates') : null,
-        h('button', { onclick: () => window.FinanceVaultApp.openConnectionSettings() }, 'Connection settings'))) : null,
-
-    h('fieldset', {}, h('legend', {}, 'Backup'),
-      h('p', { class: 'small muted' }, 'A downloaded backup is encrypted and opens with your password at the time you made it.'),
-      h('button', { onclick: backup }, 'Download encrypted backup'),
-      h('div', { class: 'stack top-gap' },
-        h('label', {}, 'Restore from a backup file (also accepts files from the server\'s backups folder)', restoreFile),
-        restorePw,
-        h('button', { onclick: restore }, 'Restore'),
-        msg('restore-msg'))),
-
-    h('fieldset', {}, h('legend', {}, 'Import from spreadsheet'),
-      h('p', { class: 'small muted' }, 'Copy cells from Excel or Google Sheets and paste here. This replaces all current data.'),
-      paste,
-      h('button', { onclick: importPaste }, 'Import and replace'),
-      msg('import-msg')),
-
-    h('fieldset', {}, h('legend', {}, 'Export'),
-      h('button', { onclick: exportCsv }, 'Export CSV (unencrypted)')));
+    h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' }, SET_PANES.map(([k, label]) =>
+      h('button', { class: 'set-tab' + (setPane === k ? ' on' : ''), 'aria-current': setPane === k ? 'page' : null, onclick: () => pick(k) },
+        navIcon(k), h('span', {}, label)))),
+    h('div', { class: 'set-pane' }, h('h2', { class: 'set-pane-title' }, SET_PANES.find(([k]) => k === setPane)[1]), panes[setPane]()));
 }
 
 function applyWholeData(data) {

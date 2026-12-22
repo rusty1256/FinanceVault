@@ -4,6 +4,13 @@ RUN apk add --no-cache openssl tini \
  && mkdir -p /data && chown node:node /data
 
 WORKDIR /app
+
+# Build details shown in Settings → About.
+ARG FV_VERSION=dev
+ARG FV_COMMIT=
+ARG FV_BUILT=
+ENV FV_VERSION=$FV_VERSION FV_COMMIT=$FV_COMMIT FV_BUILT=$FV_BUILT
+
 COPY entrypoint.sh ./
 COPY server.js ./
 COPY public ./public

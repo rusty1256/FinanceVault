@@ -27,6 +27,13 @@ const MIRROR_DAYS = Math.max(1, parseInt(process.env.MIRROR_DAYS || '30', 10));
 // contact it (prices then can't update).
 const SHARE_PRICES = (process.env.SHARE_PRICES || 'on').toLowerCase() !== 'off';
 
+// Build details, set by the image build (see Dockerfile); "dev" when run from source.
+const BUILD = {
+  version: process.env.FV_VERSION || 'dev',
+  commit: (process.env.FV_COMMIT || '').slice(0, 7),
+  built: process.env.FV_BUILT || '',
+};
+
 const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -401,6 +408,10 @@ async function api(req, res, url) {
     const quotes = {};
     await Promise.all(codes.map(async (c) => { quotes[c] = await quoteFor(c); }));
     return send(res, 200, { quotes });
+  }
+
+  if (route === '/api/about' && method === 'GET') {
+    return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES });
   }
 
   if (route === '/api/version' && method === 'GET') {
