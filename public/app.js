@@ -939,6 +939,51 @@ function tagDots(tags) {
 }
 const editItem = (id) => { openSheet(itemSheet(id)); render(); };
 
+// ---- Drag to reorder (desktop): items within or between sections and groups, and
+// whole sections by their ⠿ handle. The page is not redrawn mid-drag; only classes change.
+let drag = null; // { kind: 'item' | 'sec', id }
+const clearDropMarks = () => document.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach((x) => x.classList.remove('drop-before', 'drop-after', 'drop-into'));
+const halfOf = (e, el) => { const r = el.getBoundingClientRect(); return e.clientY < r.top + r.height / 2 ? 'before' : 'after'; };
+
+/** Move an item to a section and group, before or after another item (or to the end). */
+function moveItemTo(itemId, sec, groupId, refId = null, where = 'after') {
+  const from = itemLoc(itemId);
+  if (!from || (refId === itemId)) return;
+  const it = from.it;
+  from.s.items.splice(from.s.items.indexOf(it), 1);
+  it.group = sec.groups.some((g) => g.id === groupId) ? groupId : '';
+  let at;
+  const ref = refId ? sec.items.find((x) => x.id === refId) : null;
+  if (ref) at = sec.items.indexOf(ref) + (where === 'after' ? 1 : 0);
+  else { at = -1; sec.items.forEach((x, i) => { if (groupOfIn(sec, x) === it.group) at = i; }); at = at < 0 ? sec.items.length : at + 1; }
+  sec.items.splice(at, 0, it);
+  if (it.group) setCollapsed(it.group, false);
+  changed(); render();
+}
+
+function dragAttrs(kind, id, onDrop) {
+  return {
+    draggable: kind ? 'true' : null,
+    ondragstart: kind ? (e) => {
+      drag = { kind, id };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', id);
+      e.currentTarget.classList.add('dragging');
+    } : null,
+    ondragend: (e) => { e.currentTarget.classList.remove('dragging'); clearDropMarks(); drag = null; },
+    ondragover: (e) => {
+      const mark = drag && onDrop(e, false);
+      if (!mark) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      clearDropMarks();
+      e.currentTarget.classList.add('drop-' + mark);
+    },
+    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('drop-before', 'drop-after', 'drop-into'); },
+    ondrop: (e) => { if (!drag) return; e.preventDefault(); const d = drag; clearDropMarks(); drag = null; onDrop(e, true, d); },
+  };
+}
+
 function sectionCard(s) {
   const groups = s.groups;
   const cols = budgetCols;
@@ -952,6 +997,12 @@ function sectionCard(s) {
     const excl = excludedBy(it);
     const open = () => editItem(it.id);
     return h('tr', {
+      ...dragAttrs('item', it.id, (e, doIt, d) => {
+        if (drag?.kind !== 'item' && d?.kind !== 'item') return null;
+        const where = halfOf(e, e.currentTarget);
+        if (doIt) moveItemTo(d.id, s, groupOfIn(s, it), it.id, where);
+        return where;
+      }),
       class: 'brow' + (excl ? ' excluded' : '') + (isCancelled(it) ? ' cancelled' : '') + (S.sheet?.itemId === it.id ? ' editing' : ''),
       tabindex: '0', title: excl ? `${excl.cancel ? 'Cancelled: not' : 'Not'} counted in totals (tag "${excl.name}")` : 'Click to edit',
       onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
@@ -973,7 +1024,14 @@ function sectionCard(s) {
     const gy = items.reduce((sum, it) => sum + countedYearly(it), 0);
     const gf = isCollapsed(g.id) && !searching;
     return h('tbody', { class: 'bgroup' },
-      h('tr', { class: 'bgroup-head' },
+      h('tr', {
+        class: 'bgroup-head',
+        ...dragAttrs(null, g.id, (e, doIt, d) => {
+          if ((d || drag)?.kind !== 'item') return null;
+          if (doIt) moveItemTo(d.id, s, g.id);
+          return 'into';
+        }),
+      },
         h('td', { colspan: 3 }, h('div', { class: 'bg-title' },
           h('button', { class: 'icon toggle', 'aria-expanded': String(!gf), 'aria-label': (gf ? 'Expand ' : 'Collapse ') + g.name, onclick: () => { setCollapsed(g.id, !gf); render(); } }, gf ? '▸' : '▾'),
           h('span', { class: 'bg-name' }, g.name), h('span', { class: 'muted small' }, plural(items.length, 'item')),
@@ -987,7 +1045,24 @@ function sectionCard(s) {
   const y = sectionYearly(s);
   const folded = isCollapsed(s.id) && !searching;
   return h('section', { class: 'card bsec' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
-    h('div', { class: 'card-head' },
+    h('div', {
+      class: 'card-head',
+      ...dragAttrs(null, s.id, (e, doIt, d) => {
+        const k = (d || drag)?.kind;
+        if (k === 'item') { if (doIt) moveItemTo(d.id, s, ''); return 'into'; }
+        if (k !== 'sec' || (d || drag).id === s.id) return null;
+        const where = halfOf(e, e.currentTarget.parentElement);
+        if (doIt) {
+          const secs = S.data.sections;
+          const moving = secs.find((x) => x.id === d.id);
+          secs.splice(secs.indexOf(moving), 1);
+          secs.splice(secs.indexOf(s) + (where === 'after' ? 1 : 0), 0, moving);
+          changed(); render();
+        }
+        return where;
+      }),
+    },
+      h('span', { class: 'drag-handle', title: 'Drag to move this section', 'aria-hidden': 'true', ...dragAttrs('sec', s.id, () => null) }, '⠿'),
       h('button', { class: 'icon toggle', 'aria-expanded': String(!folded), 'aria-label': (folded ? 'Expand ' : 'Collapse ') + s.name, onclick: () => { setCollapsed(s.id, !folded); render(); } }, folded ? '▸' : '▾'),
       h('h2', { class: 'bsec-name' }, s.name || 'Untitled'),
       s.account ? h('span', { class: 'acct', title: 'Account it is paid from' }, s.account) : null,
@@ -1265,6 +1340,10 @@ function itemSheet(id) {
           type: 'date', dataset: { k: `ed-d-${id}` }, value: next ? isoDate(next) : '',
           onchange: commit((v) => (it.nextDue = v)),
         }), 'Rolls forward by the frequency once it passes.'),
+        S.data.sections.length > 1 ? field('Section', h('select', {
+          dataset: { k: `ed-sec-${id}` }, value: s.id,
+          onchange: (e) => { const to = S.data.sections.find((x) => x.id === e.target.value); if (to) moveItemTo(it.id, to, ''); },
+        }, S.data.sections.map((x) => h('option', { value: x.id }, x.name || 'Untitled')))) : null,
         s.groups.length ? field('Group', h('select', {
           dataset: { k: `ed-g-${id}` }, value: groupOfIn(s, it),
           onchange: commit((v) => {

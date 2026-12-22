@@ -675,3 +675,13 @@ body.desk dialog.sheet[open] { animation: panel-in .16s ease-out; }
 .rail-ver.new::after { content: ""; position: absolute; top: 2px; right: -8px; width: 7px; height: 7px; border-radius: 50%; background: #f5a524; }
 .update-row { background: color-mix(in srgb, #f5a524 10%, var(--card)); border-radius: 8px; padding: 12px !important; border-top: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* drag to reorder */
+.drag-handle { cursor: grab; color: var(--muted); padding: 2px 2px; user-select: none; font-size: 16px; line-height: 1; }
+.drag-handle:hover { color: var(--text); }
+tr.brow[draggable="true"] { cursor: pointer; }
+tr.brow.dragging td, .card-head .dragging { opacity: .4; }
+tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
+tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
+tr.drop-into td, .card-head.drop-into { background: color-mix(in srgb, var(--accent) 18%, var(--card)) !important; }
+.card-head.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+.card-head.drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
