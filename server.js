@@ -44,6 +44,8 @@ const BUILD = {
 
 const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+// The result of the last restore check (a browser decrypts the backups and reports back).
+const RESTORE_CHECK_FILE = path.join(DATA_DIR, 'restore-check.json');
 
 // The Android app, uploaded in Settings, so people on your network can download it from /app.apk.
 const APK_DIR = path.join(DATA_DIR, 'app');
@@ -140,6 +142,24 @@ function copyToMirror(text) {
 
 const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
 const freeBytes = (dir) => { try { const st = fs.statfsSync(dir); return st.bavail * st.bsize; } catch { return null; } };
+const readRestoreCheck = () => { try { return JSON.parse(fs.readFileSync(RESTORE_CHECK_FILE, 'utf8')); } catch { return null; } };
+/** The encrypted backups a restore check opens: the newest server backup and the off-server copy, read fresh from disk. */
+function restoreFiles() {
+  const pick = (v) => ({ version: v.version, updatedAt: v.updatedAt, iv: v.iv, ct: v.ct });
+  const out = { history: null, mirror: null, mirrorEnabled: Boolean(MIRROR_DIR) };
+  const files = fs.readdirSync(BACKUP_DIR).filter((x) => HISTORY_FILE.test(x)).sort().reverse();
+  for (const name of files) {
+    try {
+      const v = JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, name), 'utf8'));
+      if (v.format === 2) { out.history = { file: name, ...pick(v) }; break; }
+    } catch (e) { out.history = { file: name, error: 'unreadable: ' + e.message }; break; }
+  }
+  if (MIRROR_DIR) {
+    try { out.mirror = pick(JSON.parse(fs.readFileSync(path.join(MIRROR_DIR, 'vault.json'), 'utf8'))); } catch (e) { out.mirror = { error: e.code === 'ENOENT' ? 'no copy yet' : 'unreadable: ' + e.message }; }
+  }
+  return out;
+}
+
 /** How the backups are doing, for Settings → Backups & history. No contents, only times and counts. */
 function backupHealth() {
   const saved = mtime(VAULT_FILE);
@@ -148,6 +168,7 @@ function backupHealth() {
     saved, version: vault?.version ?? 0,
     history: { count: hist.length, keep: KEEP_BACKUPS, newest: Math.max(0, ...hist.map((f) => mtime(path.join(BACKUP_DIR, f)))), free: freeBytes(DATA_DIR) },
     mirror: { enabled: Boolean(MIRROR_DIR) },
+    restoreCheck: readRestoreCheck(),
   };
   if (MIRROR_DIR) {
     let days = [];
@@ -630,6 +651,16 @@ async function api(req, res, url) {
   if (route === '/api/backup-health/mirror' && method === 'POST') {
     if (!MIRROR_DIR) return send(res, 400, { error: 'No mirror folder is set (MIRROR_DIR)' });
     copyToMirror(JSON.stringify(vault));
+    return send(res, 200, backupHealth());
+  }
+
+  if (route === '/api/restore-check' && method === 'GET') {
+    return send(res, 200, restoreFiles());
+  }
+  if (route === '/api/restore-check' && method === 'POST') {
+    const body = await readJson(req);
+    const rec = { at: Date.now(), ok: body.ok === true, detail: String(body.detail || '').slice(0, 400) };
+    writeAtomic(RESTORE_CHECK_FILE, JSON.stringify(rec));
     return send(res, 200, backupHealth());
   }
 

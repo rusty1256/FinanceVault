@@ -722,6 +722,48 @@ function priceChange(it) {
   return { pct: ((cur - prev) / prev) * 100, last };
 }
 
+// ---- Bill rises: a bill logged noticeably higher than the one before it. Shown, never notified.
+const RISE_FREQS = new Set(['monthly', 'quarterly', 'halfyearly', 'yearly']);
+const DAY_MS = 86400000;
+function billRise(it) {
+  if (!RISE_FREQS.has(it.freq) || isCancelled(it)) return null;
+  const list = S.data.entries.filter((e) => e.item === it.id && amt(e) > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const last = list.at(-1);
+  if (!last || Date.parse(today()) - Date.parse(last.date) > 60 * DAY_MS) return null;
+  const prev = list.slice(0, -1).reverse().find((e) => Date.parse(last.date) - Date.parse(e.date) >= 20 * DAY_MS);
+  if (!prev) return null;
+  const up = amt(last) - amt(prev);
+  const pct = (up / amt(prev)) * 100;
+  if (pct < 10 || up < 2) return null;
+  return { it, last, prev, pct, seen: (S.data.riseSeen || []).includes(last.id) };
+}
+const billRises = () => S.data.sections.flatMap((s) => s.items.map(billRise)).filter((r) => r && !r.seen);
+function riseBadge(it) {
+  const r = billRise(it);
+  if (!r || r.seen) return null;
+  return h('span', { class: 'trend up rise', title: `Last bill ${money(amt(r.last))} on ${fmtShort(r.last.date)}, was ${money(amt(r.prev))} on ${fmtShort(r.prev.date)}` },
+    `▲ bill +${r.pct.toFixed(0)}%`);
+}
+function riseCard() {
+  const list = billRises();
+  if (!list.length) return null;
+  const seen = (r) => { S.data.riseSeen = [...(S.data.riseSeen || []), r.last.id].slice(-100); changed(); render(); };
+  return h('section', { class: 'card rise-card', id: 'card-rise' },
+    h('div', { class: 'card-head' }, h('h2', {}, list.length === 1 ? 'A bill went up' : 'Bills that went up')),
+    h('div', { class: 'rise-body' }, list.map((r) => {
+      const now = Math.round(amt(r.last) * 100) / 100;
+      const under = (Number(r.it.amount) || 0) < now - 0.005;
+      return h('div', { class: 'rise-row' },
+        h('div', { class: 'rise-text' },
+          h('div', {}, h('strong', {}, r.it.name || 'Untitled'), ' ', h('span', { class: 'trend up' }, `▲ ${r.pct.toFixed(0)}%`)),
+          h('div', { class: 'muted small' }, `${money(now)} on ${fmtShort(r.last.date)}, was ${money(amt(r.prev))} on ${fmtShort(r.prev.date)}`
+            + (under ? ` · budget ${money(r.it.amount)}` : ''))),
+        h('div', { class: 'rise-acts' },
+          under ? h('button', { onclick: () => { setAmount(r.it, now); seen(r); } }, `Budget ${money(now)}`) : null,
+          h('button', { class: 'link', onclick: () => seen(r), title: 'Hide this until the next bill' }, 'OK')));
+    })));
+}
+
 function topbar() {
   if (!isPhone) {
     return h('header', { class: 'topbar' },
@@ -888,13 +930,15 @@ function amountCell(it) {
   const amount = Number(it.amount) || 0;
   const pc = priceChange(it);
   const st = it.fixed ? null : statsFor(it);
+  const rb = riseBadge(it);
   return [
     h('div', {}, amount ? money(amount) : '–', amount ? h('span', { class: 'muted' }, ` / ${PER_WORD[it.freq] || FREQ[it.freq].short}`) : null),
-    (it.fixed || pc || st) ? h('div', { class: 'sub badges' },
+    (it.fixed || pc || st || rb) ? h('div', { class: 'sub badges' },
       it.fixed ? h('span', { class: 'pill', title: 'Fixed price: counted in Spending automatically every month.' }, 'Fixed') : null,
       pc ? h('span', { class: 'delta ' + (pc.pct > 0 ? 'up' : 'down'), title: `Was ${money(pc.last.amount)} ${FREQ[pc.last.freq].label.toLowerCase()} until ${pc.last.date}` },
         `${pc.pct > 0 ? '▲' : '▼'} ${Math.abs(pc.pct).toFixed(0)}%`) : null,
-      st ? h('span', { class: 'muted', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short} `, trendBadge(st)) : null) : null];
+      st ? h('span', { class: 'muted', title: trendText(st) }, `avg ${money(st.avg)}/${FREQ[st.per].short} `, trendBadge(st)) : null,
+      rb) : null];
 }
 
 const PER_WORD = { daily: 'day', weekly: 'week', fortnightly: 'fortnight', monthly: 'month', quarterly: 'quarter', halfyearly: 'half-year', yearly: 'year' };
@@ -1217,7 +1261,7 @@ function itemLine(it) {
     h('span', { class: 'pi-sub' }, dots([it.provider, due, it.fixed ? 'fixed' : null]))),
   h('span', { class: 'pi-fig' },
     h('span', { class: 'pi-amt' }, amount ? money(amount) : '–', amount ? h('span', { class: 'muted' }, perShort(it.freq)) : null),
-    h('span', { class: 'pi-sub' }, it.freq !== 'monthly' && y ? `${money(y / 12)} /mo` : null, trendBadge(st))));
+    h('span', { class: 'pi-sub' }, it.freq !== 'monthly' && y ? `${money(y / 12)} /mo` : null, trendBadge(st), riseBadge(it))));
 }
 
 function sectionPhone(s) {
@@ -2045,7 +2089,37 @@ function holdingsMini() {
 }
 
 /** The Overview's cards, the same on a computer and a phone (a phone stacks the grid). */
-const overviewCards = () => [monthHero(), h('div', { class: 'ov-grid' }, [upcomingCard(), whereCard(), sharesOverview()].filter(Boolean)), trendCard()];
+const overviewCards = () => [monthHero(), recapCard(), h('div', { class: 'ov-grid' }, [riseCard(), upcomingCard(), whereCard(), sharesOverview()].filter(Boolean)), trendCard()].filter(Boolean);
+
+// ---- Last month in review: on the Overview for the first week of a month, until dismissed (per device).
+const RECAP_KEY = 'fv:recapDone';
+function recapCard() {
+  const now = today();
+  if (+now.slice(8, 10) > 7) return null;
+  const key = shiftMonth(now.slice(0, 7), -1);
+  if (localStorage.getItem(RECAP_KEY) === key) return null;
+  const { total, bySec } = monthSpend(key);
+  if (total < 0.005) return null;
+  const budget = spendYearly() / 12;
+  const inc = incomeYearly() / 12;
+  const over = S.data.sections.map((s) => ({ name: s.name || 'Untitled', d: (bySec.get(s.id) || 0) - sectionYearly(s) / 12 }))
+    .filter((r) => r.d > 0.5).sort((a, b) => b.d - a.d).slice(0, 3);
+  const n = S.data.entries.filter((e) => e.date.startsWith(key)).length;
+  const diff = budget - total;
+  const stat = (label, val, cls = '') => h('div', { class: 'recap-stat' }, h('span', { class: 'muted small' }, label), h('strong', { class: cls }, val));
+  return h('section', { class: 'card recap', id: 'card-recap' },
+    h('div', { class: 'card-head' }, h('h2', {}, `${monthName(key)} in review`), h('div', { class: 'spacer' }),
+      h('button', { class: 'link', onclick: () => { S.month = key; render(); scrollTo({ top: 0, behavior: 'smooth' }); } }, `Open ${monthName(key)}`),
+      h('button', { class: 'icon', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => { localStorage.setItem(RECAP_KEY, key); render(); } }, '✕')),
+    h('div', { class: 'recap-stats' },
+      stat('Spent', money(total)),
+      budget > 0 ? stat(diff >= 0 ? 'Under budget' : 'Over budget', money(Math.abs(diff)), diff >= 0 ? 'pos' : 'neg') : null,
+      inc ? stat(inc - total >= 0 ? 'Left from income' : 'More than income', money(Math.abs(inc - total)), inc - total >= 0 ? 'pos' : 'neg') : null,
+      stat('Entries logged', String(n))),
+    h('p', { class: 'recap-over' }, over.length
+      ? ['Ran over: ', ...over.flatMap((r, i) => [i ? ', ' : '', h('strong', {}, r.name), ` ${money(r.d)} over`])]
+      : 'Every section stayed within its budget.'));
+}
 
 // ---- spending by month (Overview)
 
@@ -2928,12 +3002,45 @@ const loadBackupHealth = () => {
   return api('GET', '/backup-health').then((b) => {
     const was = backupProblem();
     BH = b;
+    if (S.dek && (!b.restoreCheck || Date.now() - b.restoreCheck.at > RESTORE_EVERY)) runRestoreCheck();
     if (S.data && was !== backupProblem()) render();
     if ($('settings').open && setPane === 'backups') renderSettings();
   }).catch(() => {});
 };
 /** Something is wrong with the off-server copy (not merely "not set up"). */
-const backupProblem = () => Boolean(BH?.mirror?.enabled && (BH.mirror.error || (!BH.mirror.upToDate && BH.saved - BH.mirror.last > 10 * 60 * 1000)));
+const backupProblem = () => Boolean((BH?.mirror?.enabled && (BH.mirror.error || (!BH.mirror.upToDate && BH.saved - BH.mirror.last > 10 * 60 * 1000)))
+  || (BH?.restoreCheck && !BH.restoreCheck.ok));
+
+// ---- Restore check: once a week this browser opens the newest server backup and the off-server
+// copy with the data key, to prove they would restore. Nothing is changed; the server keeps the result.
+const RESTORE_EVERY = 7 * 86400000;
+let restoreBusy = false;
+async function runRestoreCheck() {
+  if (restoreBusy || !S.dek) return;
+  restoreBusy = true;
+  try {
+    let f;
+    try { f = await api('GET', '/restore-check'); } catch { return; } // offline: try again later
+    let ok = true;
+    const parts = [];
+    const open = async (label, x) => {
+      if (!x) return;
+      if (x.error) { ok = false; parts.push(`${label}: ${x.error}`); return; }
+      try {
+        const d = migrateData(await decryptJSON(S.dek, x));
+        if (!Array.isArray(d.sections) || !Array.isArray(d.entries)) throw new Error('the budget is missing from it');
+        const items = d.sections.reduce((n, sec) => n + (sec.items?.length || 0), 0);
+        parts.push(`${label} (v${x.version}) opens: ${plural(items, 'item')}, ${d.entries.length} spending ${d.entries.length === 1 ? 'entry' : 'entries'}`);
+      } catch (e) { ok = false; parts.push(`${label} (v${x.version}) could not be opened: ${e.message || e.name}`); }
+    };
+    await open('Newest server backup', f.history);
+    await open('Off-server copy', f.mirror);
+    if (!parts.length) parts.push('No backups to check yet');
+    try { BH = await api('POST', '/restore-check', { ok, detail: parts.join('. ') + '.' }); } catch { /* next time */ }
+  } finally { restoreBusy = false; }
+  if (S.data) render();
+  if ($('settings').open && setPane === 'backups') renderSettings();
+}
 const ago = (ms) => {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 90) return 'just now';
@@ -2979,7 +3086,11 @@ function backupHealthCard(card) {
   const last = Number(localStorage.getItem(LAST_DOWNLOAD_KEY)) || 0;
   const dl = line(last && Date.now() - last < 90 * 86400000 ? 'ok' : 'info', 'Downloaded to this device',
     last ? `Last ${ago(last)}.` : 'Not from this device yet. Download one now and then and keep it somewhere safe.');
-  return card('Backup health', 'Checked when you open this page. Only times and counts are read; nothing is decrypted.', server, mirror, dl);
+  const rc = BH.restoreCheck;
+  const checkNow = h('button', { onclick: (e) => { e.target.disabled = true; e.target.textContent = 'Checking…'; runRestoreCheck(); } }, 'Check now');
+  const restore = line(!rc ? 'info' : rc.ok ? 'ok' : 'bad', 'Restore check',
+    rc ? `${rc.ok ? 'Fine' : 'Problem'}, checked ${ago(rc.at)}. ${rc.detail}` : 'Not checked yet. Once a week FinanceVault opens your backups to prove they would restore.', checkNow);
+  return card('Backup health', 'Checked when you open this page. Once a week this browser also opens the newest backups to prove they would restore; nothing is changed.', server, mirror, restore, dl);
 }
 
 // ---- Tax time: a July–June summary of dividends (with franking), capital gains and spending.
@@ -3749,6 +3860,79 @@ function bankMatch(desc) {
   return best;
 }
 
+// ---- Regular payments: payees paid about the same amount at a steady interval that aren't in the
+// budget yet (subscriptions, bills). Unmatched payments from each statement are kept (encrypted, 400 days).
+const titleCase = (k) => k.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase());
+const REG_FREQS = [['weekly', 6, 8, 3], ['fortnightly', 13, 16, 2], ['monthly', 26, 35, 2], ['quarterly', 85, 97, 2], ['yearly', 350, 380, 2]];
+const unmatchedLines = () => bank.lines.filter((l) => l.out && !l.item && !l.done).map((l) => ({ k: bankKey(l.desc), d: l.date, a: Math.round(l.amount * 100) / 100 })).filter((x) => x.k.length >= 3);
+function rememberSeen() {
+  const keyOf = (x) => `${x.k}|${x.d}|${x.a}`;
+  const have = new Set((S.data.bankSeen || []).map(keyOf));
+  const fresh = unmatchedLines().filter((x) => !have.has(keyOf(x)));
+  if (!fresh.length) return;
+  const cutoff = isoDate(new Date(Date.now() - 400 * DAY_MS));
+  S.data.bankSeen = [...(S.data.bankSeen || []), ...fresh].filter((x) => x.d >= cutoff).slice(-1500);
+  changed();
+}
+function regularPayments() {
+  if (!bank) return [];
+  const ignore = new Set(S.data.bankIgnore || []);
+  const ruled = new Set((S.data.bankRules || []).map((r) => r.match));
+  const pool = new Map();
+  const add = (x) => {
+    if (!x.k || x.k.length < 3 || ignore.has(x.k) || ruled.has(x.k)) return;
+    const g = pool.get(x.k) || new Map();
+    g.set(`${x.d}|${x.a}`, x);
+    pool.set(x.k, g);
+  };
+  (S.data.bankSeen || []).forEach(add);
+  unmatchedLines().forEach(add);
+  const out = [];
+  for (const [k, g] of pool) {
+    const list = [...g.values()].sort((a, b) => a.d.localeCompare(b.d));
+    if (list.length < 2) continue;
+    const gaps = list.slice(1).map((x, i) => (Date.parse(x.d) - Date.parse(list[i].d)) / DAY_MS).sort((a, b) => a - b);
+    const gap = gaps[Math.floor(gaps.length / 2)];
+    const f = REG_FREQS.find(([, lo, hi, min]) => gap >= lo && gap <= hi && list.length >= min);
+    if (!f) continue;
+    const amounts = list.map((x) => x.a).sort((a, b) => a - b);
+    const mid = amounts[Math.floor(amounts.length / 2)];
+    if (amounts.some((a) => Math.abs(a - mid) > mid * 0.15 + 0.01)) continue;
+    const last = list.at(-1);
+    out.push({ k, name: titleCase(k), freq: f[0], amount: last.a, n: list.length, last: last.d });
+  }
+  return out.sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+}
+function addRegular(r, sectionId) {
+  const sec = S.data.sections.find((x) => x.id === sectionId) || S.data.sections[0];
+  if (!sec) return;
+  const it = newItem();
+  const next = nextOccurrence(r.last, r.freq);
+  Object.assign(it, { name: r.name, amount: r.amount, freq: r.freq, nextDue: next ? isoDate(next) : '' });
+  sec.items.push(it);
+  S.data.bankRules = [...(S.data.bankRules || []).filter((x) => x.match !== r.k), { id: uid(), match: r.k, item: it.id }];
+  for (const l of bank.lines) if (l.out && !l.item && !l.done && bankKey(l.desc) === r.k) { l.item = it.id; l.on = !l.dup; l.how = 'new item'; }
+  changed(); render(); renderBank();
+  setStatus(`Added ${r.name} to ${sec.name || 'the budget'}`, 'ok');
+}
+function regularBox() {
+  const regs = regularPayments();
+  if (!regs.length) return null;
+  const def = (S.data.sections.find((x) => /subscri|bill/i.test(x.name)) || S.data.sections[0])?.id || '';
+  return h('div', { class: 'reg-box' },
+    h('h3', {}, 'Regular payments not in your budget'),
+    h('p', { class: 'muted small' }, 'These look like subscriptions or bills: about the same amount, paid at a steady interval. Add one and its payments here are logged to it.'),
+    regs.map((r) => {
+      const sel = h('select', { 'aria-label': `Section for ${r.name}`, value: def }, S.data.sections.map((x) => h('option', { value: x.id }, x.name || 'Untitled')));
+      return h('div', { class: 'reg-row' },
+        h('div', { class: 'reg-text' }, h('strong', {}, r.name),
+          h('span', { class: 'muted small' }, `${money(r.amount)} ${FREQ[r.freq].label.toLowerCase()} · seen ${plural(r.n, 'time')}, last ${fmtShort(r.last)}`)),
+        sel,
+        h('button', { onclick: () => addRegular(r, sel.value) }, 'Add to budget'),
+        h('button', { class: 'link', onclick: () => { S.data.bankIgnore = [...(S.data.bankIgnore || []), r.k]; changed(); renderBank(); } }, 'Not a bill'));
+    }));
+}
+
 function readStatement(text) {
   const rows = parseCsv(text);
   if (rows.length < 1) throw new Error('That file has no rows.');
@@ -3815,6 +3999,7 @@ function renderBank() {
         const f = file.files[0];
         if (!f) return;
         bank = { file: f.name, showIn: false, lines: prepareLines(readStatement(await f.text())) };
+        rememberSeen();
         renderBank();
       } catch (e) { err.textContent = e.message; }
     });
@@ -3866,6 +4051,7 @@ function renderBank() {
       h('div', { class: 'spacer' }),
       h('label', { class: 'inline small' }, h('input', { type: 'checkbox', checked: bank.showIn, onchange: (e) => { bank.showIn = e.target.checked; renderBank(); } }), 'Show money in'),
       h('button', { onclick: () => { bank = null; renderBank(); } }, 'Choose another file')),
+    regularBox(),
     h('div', { class: 'table-wrap bank-table-wrap' }, h('table', { class: 'bank-table' },
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Log')), h('th', { scope: 'col' }, 'Date'), h('th', { scope: 'col' }, 'Description'),
         h('th', { scope: 'col', class: 'num' }, 'Amount'), h('th', { scope: 'col' }, 'Log as'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Match')))),

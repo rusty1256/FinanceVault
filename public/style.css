@@ -945,3 +945,26 @@ button.ph-tap:active { background: color-mix(in srgb, var(--accent) 8%, transpar
 html { zoom: var(--zoom, 1); }
 .seg.text-size button { display: inline-flex; flex-direction: column; align-items: center; padding: 5px 14px; line-height: 1.25; }
 .seg.text-size .ts-pct { font-size: 11.5px; opacity: .8; font-weight: 400; }
+
+/* v25 bill rises, month recap, regular payments */
+.rise-body { padding: 4px 16px 12px; display: flex; flex-direction: column; }
+.rise-row { display: flex; align-items: center; gap: 8px 12px; padding: 10px 0; flex-wrap: wrap; }
+.rise-row + .rise-row { border-top: 1px solid var(--line); }
+.rise-text { flex: 1 1 190px; min-width: 0; }
+.rise-text .trend { margin-left: 4px; }
+.rise-acts { display: flex; align-items: center; gap: 10px; flex: none; }
+.trend.rise { margin-left: 6px; }
+.recap .card-head .link { margin-right: 8px; }
+.recap-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; padding: 4px 16px 8px; }
+.recap-stat { display: flex; flex-direction: column; gap: 2px; }
+.recap-stat strong { font-size: 20px; }
+.recap-stat strong.pos { color: var(--pos); }
+.recap-stat strong.neg { color: var(--neg); }
+.recap-over { margin: 0; padding: 0 16px 14px; }
+.reg-box { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; }
+.reg-box h3 { margin: 0 0 2px; font-size: 15px; }
+.reg-box > p { margin: 0 0 8px; }
+.reg-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0; }
+.reg-row + .reg-row { border-top: 1px solid var(--line); }
+.reg-text { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; }
+.reg-row select { width: auto; flex: 0 1 200px; min-width: 0; }
