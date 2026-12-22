@@ -275,6 +275,8 @@ async function boot() {
     const meta = await api('GET', '/meta?u=' + '0'.repeat(64));
     $('unlock-note').hidden = !meta.legacy;
     showScreen(meta.initialized ? 'screen-unlock' : 'screen-setup');
+    // Offer the Android app download, except inside the app itself.
+    if (meta.initialized && !APP) api('GET', '/app-info').then((a) => { $('unlock-app').hidden = !a.available; }).catch(() => {});
     if (meta.initialized) setupBioUnlock();
   } catch (e) {
     $('screen-loading').textContent = 'Could not reach the server: ' + errorText(e);
@@ -3128,6 +3130,53 @@ function reviewNudge(cls = '') {
     h('button', { class: 'link small', onclick: openReview }, 'Review'));
 }
 
+// ---- Android app download: upload the APK here; anyone on your network can then get it from /app.apk.
+let APK = null; // { available, version, size, uploadedAt } once loaded
+function loadApk() {
+  api('GET', '/app-info').then((a) => { APK = a; if ($('settings')?.open) renderSettings(); }).catch(() => {});
+}
+async function uploadApk(file) {
+  const m = $('apk-msg');
+  if (!/\.apk$/i.test(file.name)) { m.className = 'error small'; m.textContent = 'Pick the .apk file.'; return; }
+  m.className = 'muted small'; m.textContent = 'Uploading…';
+  try {
+    const r = await fetch('/api/app-file', {
+      method: 'PUT', body: file, cache: 'no-store', credentials: 'omit',
+      headers: { Authorization: 'Bearer ' + S.auth, 'Content-Type': 'application/vnd.android.package-archive',
+        'X-App-Version': (/(\d+\.\d+(?:\.\d+)*)/.exec(file.name) || [])[1] || '' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    APK = j;
+    renderSettings();
+    setStatus('Android app added', 'ok');
+  } catch (e) { m.className = 'error small'; m.textContent = errorText(e); }
+}
+async function removeApk() {
+  if (!confirm('Remove the Android app from this server? The download link will stop working.')) return;
+  try { APK = await api('DELETE', '/app-file'); renderSettings(); } catch (e) { setStatus(errorText(e), 'error'); }
+}
+function apkCard(card) {
+  if (APK === null) loadApk();
+  const link = location.origin + '/app.apk';
+  const pick = h('input', { type: 'file', accept: '.apk,application/vnd.android.package-archive', hidden: true, onchange: (e) => e.target.files[0] && uploadApk(e.target.files[0]) });
+  const copy = (e) => {
+    const b = e.currentTarget;
+    navigator.clipboard?.writeText(link).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy link'; }, 1500); }, () => prompt('Copy this link:', link));
+  };
+  const a = APK?.available ? APK : null;
+  return card('Android app download', 'Share this link with the people you add here. It works on your home network and over Tailscale; people sign in with their own name and password.',
+    a ? h('div', { class: 'apk-link' }, h('a', { href: '/app.apk', download: '' }, link), h('button', { onclick: copy }, 'Copy link')) : null,
+    h('p', { class: 'muted small' }, a
+      ? `${a.version ? 'v' + a.version : 'Android app'} · ${a.size < 1e6 ? Math.round(a.size / 1e3) + ' KB' : (a.size / 1e6).toFixed(1) + ' MB'} · added ${fmtDateTime(a.uploadedAt)}`
+      : APK ? 'No app here yet. Download FinanceVault-x.y.z.apk from the GitHub release, then add it here.' : 'Checking…'),
+    h('div', { class: 'btn-row' }, pick,
+      h('button', { class: a ? '' : 'primary', onclick: () => pick.click() }, a ? 'Replace with a newer version' : 'Add the .apk file'),
+      a ? h('button', { onclick: removeApk }, 'Remove') : null,
+      h('a', { href: 'https://github.com/rusty1256/FinanceVaultAndroid/releases/latest', target: '_blank', rel: 'noopener', class: 'small' }, 'Latest release on GitHub')),
+    h('p', { id: 'apk-msg', class: 'muted small', role: 'status' }));
+}
+
 const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
 let setPane = 'signin';
 /** This server's build (from /api/about): version, commit, built, sharePrices. */
@@ -3333,7 +3382,8 @@ function renderSettings() {
           h('div', { class: 'set-grid three' },
             field('Name', addName), field('Their password', addPw), field('Confirm their password', addPw2)),
           h('div', { class: 'btn-row' }, h('button', { type: 'submit' }, 'Add person'))),
-        msg('people-msg'))],
+        msg('people-msg')),
+      apkCard(card)],
 
     prefs: () => [
       card('Security', null,

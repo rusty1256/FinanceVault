@@ -39,6 +39,20 @@ const BUILD = {
 
 const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+
+// The Android app, uploaded in Settings, so people on your network can download it from /app.apk.
+const APK_DIR = path.join(DATA_DIR, 'app');
+const APK_FILE = path.join(APK_DIR, 'FinanceVault.apk');
+const APK_INFO = path.join(APK_DIR, 'app.json');
+const MAX_APK = 64 * 1024 * 1024;
+function apkInfo() {
+  try {
+    const st = fs.statSync(APK_FILE);
+    let meta = {};
+    try { meta = JSON.parse(fs.readFileSync(APK_INFO, 'utf8')); } catch { /* none */ }
+    return { version: meta.version || '', size: st.size, uploadedAt: meta.uploadedAt || st.mtime.toISOString() };
+  } catch { return null; }
+}
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 8 * 1024 * 1024;
 const MAX_USERS = 10;
@@ -284,6 +298,22 @@ function send(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > max) {
+        reject(Object.assign(new Error('That file is too big'), { status: 413 }));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     if (!/^application\/json/i.test(req.headers['content-type'] || '')) {
@@ -409,6 +439,11 @@ async function api(req, res, url) {
   const method = req.method;
 
   // ---- public ----
+  if (route === '/api/app-info' && method === 'GET') {
+    const a = apkInfo();
+    return send(res, 200, a ? { available: true, ...a } : { available: false });
+  }
+
   if (route === '/api/meta' && method === 'GET') {
     if (!vault) return send(res, 200, { initialized: false });
     if (isLegacy()) return send(res, 200, { initialized: true, legacy: true, salt: vault.salt, iterations: vault.iterations });
@@ -564,6 +599,24 @@ async function api(req, res, url) {
     return send(res, 200, { users: publicUsers() });
   }
 
+  if (route === '/api/app-file' && method === 'PUT') {
+    const buf = await readRaw(req, MAX_APK);
+    // An APK is a zip file: it starts with "PK".
+    if (buf.length < 1024 || buf[0] !== 0x50 || buf[1] !== 0x4b) return send(res, 400, { error: 'That is not an Android app (.apk) file' });
+    const v = String(req.headers['x-app-version'] || '');
+    fs.mkdirSync(APK_DIR, { recursive: true });
+    fs.writeFileSync(APK_FILE + '.tmp', buf);
+    fs.renameSync(APK_FILE + '.tmp', APK_FILE);
+    fs.writeFileSync(APK_INFO, JSON.stringify({ version: /^[0-9A-Za-z.+-]{1,24}$/.test(v) ? v : '', uploadedAt: now() }));
+    console.log(`[app] Android app uploaded (${Math.round(buf.length / 1024)} KB)`);
+    return send(res, 200, { available: true, ...apkInfo() });
+  }
+  if (route === '/api/app-file' && method === 'DELETE') {
+    fs.rmSync(APK_FILE, { force: true });
+    fs.rmSync(APK_INFO, { force: true });
+    return send(res, 200, { available: false });
+  }
+
   if (route === '/api/backup-health' && method === 'GET') {
     return send(res, 200, backupHealth());
   }
@@ -615,6 +668,16 @@ function handler(req, res) {
   }
 
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+  if (url.pathname === '/app.apk' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const a = apkInfo();
+    if (!a) return send(res, 404, { error: 'The Android app has not been added to this server yet' });
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': a.size,
+      'Content-Disposition': `attachment; filename="FinanceVault${a.version ? '-' + a.version : ''}.apk"`,
+    });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(APK_FILE).pipe(res);
+  }
   const entry = STATIC[url.pathname];
   if (!entry) return send(res, 404, { error: 'Not found' });
   res.writeHead(200, { 'Content-Type': entry[1] });
