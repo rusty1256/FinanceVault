@@ -888,3 +888,55 @@ body.phone #reviewdlg .rv-sub { display: none; }
 .due-caret { display: inline-block; width: 1em; }
 .due-fixed td:first-child { padding-left: 22px; }
 .due-fixed td { color: var(--muted); }
+
+/* ---------- v23: phone layout (header icons, bottom bar with Log in the middle, Budget bands, Plan lists) ---------- */
+body.phone .ph-top { gap: 2px; padding: 6px 6px 6px 16px; min-height: 56px; }
+body.phone .ph-top .page-title { margin: 0; font-size: 22px; font-weight: 700; white-space: nowrap; }
+body.phone .ph-top .status { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 6px; }
+.ph-icon { width: 44px; height: 44px; padding: 0; border: 0; background: none; border-radius: 12px; display: grid; place-items: center; color: var(--muted); position: relative; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.ph-icon:active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ph-icon:disabled { opacity: .35; }
+.ph-icon svg { width: 22px; height: 22px; }
+.ph-icon.warn::after { content: ''; position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+body.phone .tabbar { align-items: flex-end; padding: 4px 4px env(safe-area-inset-bottom); }
+body.phone .tabbar .tb { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 0; border-top: 0; border-radius: 0; background: none; padding: 6px 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+body.phone .tabbar .tb svg { width: 24px; height: 24px; }
+body.phone .tabbar .tb.on { color: var(--accent); }
+body.phone .tabbar .tb-add { flex: none; width: 58px; height: 58px; margin: -26px 6px 8px; border: 0; border-radius: 18px; padding: 0; display: grid; place-items: center; background: var(--accent); color: var(--accent-text); box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+body.phone .tabbar .tb-add svg { width: 28px; height: 28px; stroke-width: 2.4; }
+body.phone .content { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
+/* budget: search and Review on top, sections as full-width bands */
+.ph-bbar { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); }
+.ph-find-row { display: flex; gap: 8px; }
+.ph-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--muted); }
+.ph-find svg { width: 18px; height: 18px; flex: none; }
+.ph-find input { flex: 1; min-width: 0; border: 0; background: none; padding: 0; height: 100%; color: var(--text); font: inherit; box-shadow: none; outline: none; }
+.ph-find-row .rv-btn { height: 44px; border-radius: 12px; flex: none; }
+body.phone[data-tab="budget"] .content { padding-left: 0; padding-right: 0; gap: 0; padding-top: 0; }
+body.phone .psec { border-radius: 0; border-left: 0; border-right: 0; margin: 0; border-top: 0; }
+body.phone .psec .psec-head { background: var(--total); border-bottom: 1px solid var(--line); }
+body.phone .psec.collapsed .psec-head { border-bottom: 1px solid var(--line); }
+body.phone .psec .p-toggle { padding: 12px 6px 12px 16px; }
+body.phone button.pitem { min-height: 52px; padding: 8px 16px; }
+body.phone .p-add-row { padding: 6px 16px 8px; }
+body.phone[data-tab="budget"] .add-section, body.phone[data-tab="budget"] .content > .pad { margin: 12px; }
+/* plan: lists you tap to change */
+.ph-card { padding: 14px 16px; }
+.ph-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.ph-card-head h2 { margin: 0; font-size: 17px; }
+.ph-sum-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ph-big { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.seg-sm { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.seg-sm button { border: 0; border-radius: 0; background: none; padding: 6px 12px; font-size: 13px; }
+.seg-sm button.on { background: var(--accent); color: var(--accent-text); }
+button.ph-tap { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 0; min-height: 58px; }
+.ph-card-head + button.ph-tap { border-top: 0; }
+button.ph-tap:active { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.pt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pt-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-sub { font-size: 13px; color: var(--muted); }
+.pt-fig { display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pt-fig .pt-sub.pos { color: var(--pos); } .pt-fig .pt-sub.neg { color: var(--neg); }
+.pt-chev { color: var(--muted); display: flex; }
+.pt-chev svg { width: 16px; height: 16px; }
+.ph-tap .acct { margin-left: 6px; }

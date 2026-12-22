@@ -609,7 +609,8 @@ function redo() {
 function updateUndoButtons() {
   const u = $('btn-undo');
   const r = $('btn-redo');
-  if (u) u.disabled = !S.undo.length;
+  // On the phone the one button also redoes (hold), so it stays on while either can.
+  if (u) u.disabled = isPhone ? !S.undo.length && !S.redo.length : !S.undo.length;
   if (r) r.disabled = !S.redo.length;
 }
 
@@ -641,11 +642,8 @@ function render({ keepTyping = false } = {}) {
   document.body.classList.toggle('desk', !isPhone);
   document.body.dataset.tab = tab;
   if (isPhone) {
-    $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar()), h('div', { class: 'content' }, phoneContent()), picker,
-      tab === 'plan' ? null : tab === 'stocks'
-        ? h('button', { class: 'fab', title: 'Add a trade', 'aria-label': 'Add a trade', onclick: () => openTrade() }, '+')
-        : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
-      tabBar()].filter(Boolean));
+    $('app').replaceChildren(...[h('div', { class: 'sticky-head' }, topbar(), tab === 'budget' ? budgetBarPhone() : null),
+      h('div', { class: 'content' }, phoneContent()), picker, tabBar()].filter(Boolean));
   } else {
     $('app').replaceChildren(...[rail(), h('div', { class: 'desk-main' },
       h('div', { class: 'sticky-head' }, topbar(), tab === 'budget' ? budgetBar() : null),
@@ -734,18 +732,28 @@ function topbar() {
       h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
       h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'));
   }
-  return h('header', { class: 'topbar' },
-    h('div', { class: 'brand' }, h('span', { class: 'lock-icon', 'aria-hidden': 'true' }), 'FinanceVault',
-      APP_VERSION ? h('span', { class: 'ver', title: 'Android app version' }, 'v' + APP_VERSION) : null),
+  // Phone: no Lock button (closing the app locks it, and it locks itself when idle).
+  const bp = backupProblem();
+  return h('header', { class: 'topbar ph-top' },
+    h('h1', { class: 'page-title' }, TABS.find(([k]) => k === tab)[1]),
     h('span', { id: 'status', class: 'status ' + S.status.kind }, S.status.text),
     h('div', { class: 'spacer' }),
-    h('span', { class: 'muted small who' }, myName()),
-    h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
-    h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'),
-    isPhone
-      ? h('button', { class: 'icon-btn' + (backupProblem() ? ' warn' : ''), title: backupProblem() ? 'Backups need attention' : 'Settings', 'aria-label': backupProblem() ? 'Settings (backups need attention)' : 'Settings', onclick: backupProblem() ? () => { setPane = 'backups'; openSettings(); } : openSettings }, '⚙')
-      : h('button', { onclick: openSettings }, 'Settings'),
-    h('button', { class: 'primary', onclick: () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); } }, 'Lock'));
+    undoButton(),
+    h('button', { class: 'ph-icon' + (bp ? ' warn' : ''), title: bp ? 'Backups need attention' : 'Settings', 'aria-label': bp ? 'Settings (backups need attention)' : 'Settings',
+      onclick: bp ? () => { setPane = 'backups'; openSettings(); } : openSettings }, navIcon('settings')));
+}
+
+/** Undo; press and hold for redo (the phone has room for one button). */
+function undoButton() {
+  let timer = null, held = false;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  return h('button', {
+    id: 'btn-undo', class: 'ph-icon', title: 'Undo (hold to redo)', 'aria-label': 'Undo. Press and hold to redo.',
+    onpointerdown: () => { held = false; stop(); timer = setTimeout(() => { held = true; timer = null; if (S.redo.length) { redo(); setStatus('Redone', 'ok'); } else setStatus('Nothing to redo'); }, 550); },
+    onpointerup: stop, onpointerleave: stop, onpointercancel: stop,
+    oncontextmenu: (e) => e.preventDefault(),
+    onclick: () => { if (held) { held = false; return; } undo(); },
+  }, navIcon('undo'));
 }
 
 function tagLegend() {
@@ -1062,8 +1070,12 @@ function setTab(t) {
 }
 
 function phoneContent() {
-  if (tab === 'budget') return [reviewNudge('rv-nudge-phone'), tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()].filter(Boolean);
-  if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
+  if (tab === 'budget') {
+    const secs = S.data.sections.map(sectionPhone).filter(Boolean);
+    if (budgetFind.trim()) return secs.length ? secs : h('p', { class: 'muted pad' }, `Nothing matches "${budgetFind.trim()}".`);
+    return [...secs, addSectionBar()];
+  }
+  if (tab === 'plan') return [planSummaryPhone(), transfersPhone(), incomePhone(), accountsPhone(), byTagPhone()].filter(Boolean);
   if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard(), taxCard()];
   return overviewCards();
 }
@@ -1083,6 +1095,10 @@ const NAV_ICON = {
   backups: 'M4 7h16v13H4zM3 4h18v3H3zM10 11h4',
   data: 'M7 4v13M3 13l4 4 4-4M17 20V7M13 11l4-4 4 4',
   about: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5h.01',
+  undo: 'M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  plus: 'M12 5v14M5 12h14',
+  chev: 'M9 6l6 6-6 6',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3',
 };
 function navIcon(k) {
   const NS = 'http://www.w3.org/2000/svg';
@@ -1155,9 +1171,26 @@ addEventListener('scroll', () => {
   requestAnimationFrame(() => { spyQueued = false; spyJump(); });
 }, { passive: true });
 
+function budgetBarPhone() {
+  const n = reviewList().length;
+  return h('div', { class: 'ph-bbar' },
+    h('div', { class: 'ph-find-row' },
+      h('label', { class: 'ph-find' }, navIcon('search'),
+        h('input', {
+          type: 'search', placeholder: 'Find an item', 'aria-label': 'Find an item', dataset: { k: 'budget-find' }, value: budgetFind,
+          oninput: (e) => { budgetFind = e.target.value; render({ keepTyping: true }); },
+        })),
+      n ? h('button', { class: 'rv-btn', onclick: openReview, title: 'Items more than 10% off their budget' }, `Review (${n})`) : null),
+    tagLegend());
+}
+
 function tabBar() {
-  return h('nav', { class: 'tabbar', 'aria-label': 'Views' }, TABS.map(([k, label]) =>
-    h('button', { class: tab === k ? 'on' : '', 'aria-current': tab === k ? 'page' : null, onclick: () => setTab(k) }, label)));
+  const tb = ([k, label]) => h('button', { class: 'tb' + (tab === k ? ' on' : ''), 'aria-current': tab === k ? 'page' : null, onclick: () => setTab(k) }, navIcon(k), h('span', {}, label));
+  const [addLabel, add] = tab === 'stocks' ? ['Add a trade', () => openTrade()] : ['Log spending', () => openLog()];
+  return h('nav', { class: 'tabbar', 'aria-label': 'Views' },
+    TABS.slice(0, 2).map(tb),
+    h('button', { class: 'tb-add', title: addLabel, 'aria-label': addLabel, onclick: add }, navIcon('plus')),
+    TABS.slice(2).map(tb));
 }
 
 const groupOfIn = (s, it) => (s.groups.some((g) => g.id === it.group) ? it.group : '');
@@ -1188,10 +1221,13 @@ function itemLine(it) {
 }
 
 function sectionPhone(s) {
-  const folded = isCollapsed(s.id);
+  const searching = Boolean(budgetFind.trim());
+  const vis = (it) => shown(it) && findMatch(it);
+  if (searching && !s.items.some(vis)) return null;
+  const folded = !searching && isCollapsed(s.id);
   const hidden = s.items.filter((it) => !shown(it)).length;
   const y = sectionYearly(s);
-  const ungrouped = s.items.filter((it) => !groupOfIn(s, it) && shown(it));
+  const ungrouped = s.items.filter((it) => !groupOfIn(s, it) && vis(it));
   const total = (label, yr) => h('span', { class: 'p-sum' }, label, h('strong', {}, money(yr / 12)), h('span', { class: 'muted' }, ' /mo'));
   return h('section', { class: 'card psec' + (folded ? ' collapsed' : ''), id: `sec-${s.id}` },
     h('div', { class: 'card-head psec-head' },
@@ -1203,8 +1239,9 @@ function sectionPhone(s) {
     folded ? null : h('div', { class: 'plist' },
       ungrouped.map(itemLine),
       s.groups.map((g) => {
-        const items = s.items.filter((it) => it.group === g.id && shown(it));
-        const gf = isCollapsed(g.id);
+        const items = s.items.filter((it) => it.group === g.id && vis(it));
+        if (searching && !items.length) return null;
+        const gf = !searching && isCollapsed(g.id);
         return h('div', { class: 'pgroup' + (gf ? ' collapsed' : '') },
           h('div', { class: 'pgroup-head' },
             h('button', { class: 'p-toggle', 'aria-expanded': String(!gf), onclick: () => { setCollapsed(g.id, !gf); render(); } },
@@ -1420,7 +1457,7 @@ function groupSheet(sectionId, groupId) {
 
 // ----- Plan tab: the Offset, account and tag tables as lists that fit a phone
 
-const wkMo = (y) => h('span', { class: 'p-fig' }, h('strong', {}, money(y / 52)), h('span', { class: 'muted' }, ' /wk'), h('br'), h('span', { class: 'muted small' }, `${money(y / 12)} /mo`));
+const wkMo = (y) => h('span', { class: 'p-fig' }, h('strong', {}, money(perAmount(y))), h('span', { class: 'muted' }, planPer === 'mo' ? ' /mo' : ' /wk'));
 
 function offsetPhone() {
   const req = spendYearly();
@@ -1453,6 +1490,106 @@ function offsetPhone() {
       h('button', { class: 'link p-add', onclick: () => { S.data.income.push({ id: uid(), name: '', amount: 0, freq: 'weekly' }); changed(); render(); } }, '+ Add income'),
       h('div', { class: 'prow total' }, h('div', { class: 'p-line' }, h('strong', {}, 'Net'),
         h('span', { class: inc - req < 0 ? 'neg' : 'pos' }, wkMo(inc - req))))));
+}
+
+const PLAN_PER_KEY = 'fv:planPer';
+let planPer = localStorage.getItem(PLAN_PER_KEY) === 'mo' ? 'mo' : 'wk';
+const perAmount = (y) => (planPer === 'mo' ? y / 12 : y / 52);
+const perWord = () => (planPer === 'mo' ? 'month' : 'week');
+
+function planSummaryPhone() {
+  const req = spendYearly();
+  const inc = incomeYearly();
+  const spare = inc - req;
+  const seg = (k, label) => h('button', { class: planPer === k ? 'on' : '', 'aria-pressed': String(planPer === k), onclick: () => { planPer = k; localStorage.setItem(PLAN_PER_KEY, k); render(); } }, label);
+  return h('section', { class: 'card ph-card', id: 'card-offset' },
+    h('div', { class: 'ph-sum-head' }, h('span', { class: 'muted' }, `Needed each ${perWord()}`), h('div', { class: 'seg-sm', role: 'group', 'aria-label': 'Show per' }, seg('wk', 'Week'), seg('mo', 'Month'))),
+    h('div', { class: 'ph-big' }, money(perAmount(req))),
+    h('div', { class: 'muted' }, inc ? [`Income ${money(perAmount(inc))} · `, h('span', { class: spare < 0 ? 'neg' : 'pos' }, spare < 0 ? `${money(perAmount(-spare))} short` : `${money(perAmount(spare))} spare`)]
+      : h('button', { class: 'link', onclick: () => addIncome() }, 'Add your income')));
+}
+
+/** A tappable list row: name and detail on the left, figures on the right, then ›. */
+const tapRow = (onclick, name, sub, fig, figSub, label) => h('button', { class: 'ph-tap', onclick, 'aria-label': label },
+  h('span', { class: 'pt-main' }, h('span', { class: 'pt-name' }, name), sub ? h('span', { class: 'pt-sub' }, sub) : null),
+  h('span', { class: 'pt-fig' }, fig, figSub || null),
+  h('span', { class: 'pt-chev', 'aria-hidden': 'true' }, navIcon('chev')));
+
+function transfersPhone() {
+  if (!S.data.sections.length) return null;
+  return h('section', { class: 'card ph-card', id: 'card-transfers' },
+    h('div', { class: 'ph-card-head' }, h('h2', {}, 'Transfers')),
+    S.data.sections.map((s) => {
+      const y = sectionYearly(s);
+      const t = s.transfer;
+      const diff = (toYearly(t.amount, t.freq) - y) / FREQ[t.freq].per;
+      return tapRow(() => openSheet(transferSheet(s.id)),
+        [s.name || 'Untitled', s.account ? h('span', { class: 'acct' }, s.account) : null],
+        y > 0.005 ? `needs ${money(perAmount(y))} a ${perWord()}` : 'nothing budgeted',
+        t.amount ? h('span', { class: 'num' }, money(t.amount), h('span', { class: 'muted' }, perShort(t.freq))) : h('span', { class: 'muted' }, 'Not set'),
+        t.amount ? h('span', { class: 'pt-sub ' + (diff < -0.005 ? 'neg' : 'pos') }, `${diff >= 0 ? '+' : ''}${money(diff)}${perShort(t.freq)}`) : null,
+        `Transfer for ${s.name || 'section'}`);
+    }));
+}
+
+function addIncome() {
+  const i = { id: uid(), name: '', amount: 0, freq: 'weekly' };
+  S.data.income.push(i);
+  changed();
+  if (tab !== 'plan') setTab('plan'); else render();
+  openSheet(incomeSheet(i.id));
+  $('sheet-body').querySelector('input')?.focus();
+}
+
+function incomePhone() {
+  return h('section', { class: 'card ph-card', id: 'card-income' },
+    h('div', { class: 'ph-card-head' }, h('h2', {}, 'Income'), h('button', { class: 'link', onclick: addIncome }, '+ Add')),
+    S.data.income.length
+      ? S.data.income.map((i) => tapRow(() => openSheet(incomeSheet(i.id)), i.name || 'Unnamed', FREQ[i.freq]?.label,
+        h('span', { class: 'num' }, i.amount ? money(i.amount) : '–', i.amount ? h('span', { class: 'muted' }, perShort(i.freq)) : null), null, `Income: ${i.name || 'unnamed'}`))
+      : h('p', { class: 'muted small pad' }, 'Add what comes in, and Plan shows what is spare.'));
+}
+
+function transferSheet(id) {
+  return {
+    title: () => { const s = S.data.sections.find((x) => x.id === id); return s ? `Transfer for ${s.name || 'section'}` : 'Transfer'; },
+    build: () => {
+      const s = S.data.sections.find((x) => x.id === id);
+      if (!s) return null;
+      const t = s.transfer;
+      const y = sectionYearly(s);
+      const diff = (toYearly(t.amount, t.freq) - y) / FREQ[t.freq].per;
+      return h('div', { class: 'sheet-form' },
+        y > 0.005 ? h('p', { class: 'muted' }, `${s.name || 'This section'} needs `, h('strong', {}, money(y / 52)), ' a week (', money(y / 12), ' a month)',
+          s.account ? `, paid from account ${s.account}.` : '.') : h('p', { class: 'muted' }, `Nothing is budgeted in ${s.name || 'this section'} yet.`),
+        h('div', { class: 'set-grid' },
+          field('Transfer', amountIn(`tr-a-${s.id}`, t.amount, (v) => (t.amount = v))),
+          field('How often', freqIn(`tr-f-${s.id}`, t.freq, (v) => (t.freq = v)))),
+        t.amount ? h('p', { class: diff < -0.005 ? 'neg' : 'pos' }, diff < -0.005 ? `${money(-diff)} ${FREQ[t.freq].label.toLowerCase()} short of what it needs` : Math.abs(diff) < 0.005 ? 'Exactly what it needs' : `${money(diff)} ${FREQ[t.freq].label.toLowerCase()} more than it needs`) : null,
+        h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'primary', onclick: () => $('sheet').close() }, 'Done')));
+    },
+  };
+}
+
+function incomeSheet(id) {
+  return {
+    title: () => 'Income',
+    build: () => {
+      const idx = S.data.income.findIndex((x) => x.id === id);
+      if (idx < 0) return null;
+      const i = S.data.income[idx];
+      return h('div', { class: 'sheet-form' },
+        field('Name', sheetIn(`in-n-${i.id}`, i.name, (v) => (i.name = v.trim()), { placeholder: 'e.g. Pay' })),
+        h('div', { class: 'set-grid' },
+          field('Amount', amountIn(`in-a-${i.id}`, i.amount, (v) => (i.amount = v))),
+          field('How often', freqIn(`in-f-${i.id}`, i.freq, (v) => (i.freq = v)))),
+        i.amount ? h('p', { class: 'muted' }, `${money(toYearly(i.amount, i.freq) / 12)} a month`) : null,
+        h('div', { class: 'sheet-actions' },
+          h('button', { type: 'button', class: 'danger', onclick: () => { if (!i.name || confirm(`Remove "${i.name}"?`)) { S.data.income.splice(idx, 1); changed(); render(); $('sheet').close(); } } }, 'Remove'),
+          h('div', { class: 'spacer' }),
+          h('button', { type: 'button', class: 'primary', onclick: () => $('sheet').close() }, 'Done')));
+    },
+  };
 }
 
 function accountsPhone() {
@@ -1795,7 +1932,7 @@ function monthHero() {
           isNow ? null : h('button', { class: 'link', onclick: () => { S.month = now; render(); } }, 'This month')),
         h('div', { class: 'spacer' }),
         isPhone ? null : h('button', { onclick: () => openBankImport() }, 'Import statement'),
-        h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
+        isPhone ? null : h('button', { class: 'primary', onclick: () => openLog() }, '+ Log spending')),
       h('div', { class: 'hero-fig' },
         h('span', { class: 'hero-total' }, total > 0.005 ? money(total) : '$0'),
         budget > 0 ? h('span', { class: 'muted' }, `of ${money(budget)} budgeted`) : h('span', { class: 'muted' }, 'No budget yet')),
