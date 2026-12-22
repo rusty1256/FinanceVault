@@ -22,4 +22,5 @@
   <Config Name="MIRROR_DIR" Target="MIRROR_DIR" Default="" Description="Set to /mirror to enable the off-server copy above" Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="MIRROR_DAYS" Target="MIRROR_DAYS" Default="30" Description="Daily copies to keep in the mirror folder" Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
   <Config Name="SHARE_PRICES" Target="SHARE_PRICES" Default="on" Description="on: fetch ASX share prices from Yahoo Finance for the Stocks view (only share codes are sent). off: never contact Yahoo." Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
+  <Config Name="UPDATE_CHECK" Target="UPDATE_CHECK" Default="on" Description="on: check GitHub every 6 hours for a newer FinanceVault version and show it in Settings → About. off: never contact GitHub." Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
 </Container>

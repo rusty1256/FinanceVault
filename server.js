@@ -26,6 +26,9 @@ const MIRROR_DAYS = Math.max(1, parseInt(process.env.MIRROR_DAYS || '30', 10));
 // Share prices for the Shares view, from Yahoo Finance. Set SHARE_PRICES=off to never
 // contact it (prices then can't update).
 const SHARE_PRICES = (process.env.SHARE_PRICES || 'on').toLowerCase() !== 'off';
+// Ask GitHub now and then whether a newer image has been built (Settings → About).
+// Set UPDATE_CHECK=off to never contact it.
+const UPDATE_CHECK = (process.env.UPDATE_CHECK || 'on').toLowerCase() !== 'off';
 
 // Build details, set by the image build (see Dockerfile); "dev" when run from source.
 const BUILD = {
@@ -297,6 +300,57 @@ async function fetchQuote(code) {
   };
 }
 
+// Weekly closes and dividends for a share, for the value chart and dividend suggestions.
+const historyCache = new Map(); // code -> { at, h }
+const HISTORY_TTL = 12 * 60 * 60 * 1000;
+async function fetchHistory(code) {
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${code}.AX?range=10y&interval=1wk&events=div`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FinanceVault)', Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (r.status === 404) return { error: 'Not found on the ASX' };
+  if (!r.ok) throw new Error(`Yahoo answered ${r.status}`);
+  const res = (await r.json())?.chart?.result?.[0];
+  if (!res) return { error: 'Not found on the ASX' };
+  const ts = res.timestamp || [];
+  const close = res.indicators?.quote?.[0]?.close || [];
+  const closes = [];
+  ts.forEach((t, i) => { if (typeof close[i] === 'number') closes.push([t * 1000, Math.round(close[i] * 10000) / 10000]); });
+  const divs = Object.values(res.events?.dividends || {})
+    .filter((d) => typeof d.amount === 'number' && typeof d.date === 'number')
+    .map((d) => [d.date * 1000, d.amount]).sort((a, b) => a[0] - b[0]);
+  return { closes, divs };
+}
+async function historyFor(code) {
+  const c = historyCache.get(code);
+  if (c && Date.now() - c.at < HISTORY_TTL) return c.h;
+  try {
+    const h = await fetchHistory(code);
+    historyCache.set(code, { at: Date.now(), h });
+    return h;
+  } catch {
+    if (c) return c.h;
+    return { error: 'History not available right now' };
+  }
+}
+
+// The newest image built from the main branch, from GitHub's list of workflow runs.
+let latestBuild = { at: 0, v: null };
+async function latestVersion() {
+  if (!UPDATE_CHECK || BUILD.version === 'dev') return null;
+  if (Date.now() - latestBuild.at < 6 * 60 * 60 * 1000) return latestBuild.v;
+  latestBuild.at = Date.now();
+  try {
+    const r = await fetch('https://api.github.com/repos/rusty1256/FinanceVault/actions/workflows/docker.yml/runs?branch=main&status=success&per_page=1', {
+      headers: { 'User-Agent': 'FinanceVault-server', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const run = r.ok ? (await r.json())?.workflow_runs?.[0] : null;
+    if (run?.run_number) latestBuild.v = { version: `1.${run.run_number}`, commit: String(run.head_sha || '').slice(0, 7), built: run.updated_at || run.created_at || '' };
+  } catch { /* try again later */ }
+  return latestBuild.v;
+}
+
 async function quoteFor(code) {
   const c = quoteCache.get(code);
   if (c && Date.now() - c.at < QUOTE_TTL) return c.q;
@@ -411,7 +465,14 @@ async function api(req, res, url) {
   }
 
   if (route === '/api/about' && method === 'GET') {
-    return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES });
+    return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES, updateCheck: UPDATE_CHECK, latest: await latestVersion() });
+  }
+
+  if (route === '/api/history' && method === 'GET') {
+    if (!SHARE_PRICES) return send(res, 503, { error: 'Share prices are turned off on this server (SHARE_PRICES=off)' });
+    const code = (url.searchParams.get('code') || '').toUpperCase();
+    if (!/^[A-Z0-9]{1,6}$/.test(code)) return send(res, 400, { error: 'Bad share code' });
+    return send(res, 200, await historyFor(code));
   }
 
   if (route === '/api/version' && method === 'GET') {

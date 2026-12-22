@@ -12,8 +12,9 @@
   --total: #f0f2f5;
   color-scheme: light dark;
 }
+/* Theme: follows the device unless Settings → Preferences picks Light or Dark. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #111418;
     --card: #1a1e24;
     --text: #e7e9ec;
@@ -26,6 +27,20 @@
     --total: #20252c;
   }
 }
+:root[data-theme="dark"] {
+    --bg: #111418;
+    --card: #1a1e24;
+    --text: #e7e9ec;
+    --muted: #9aa3ae;
+    --line: #2a3038;
+    --input: #13171c;
+    --accent: #4f8cff;
+    --pos: #4ade80;
+    --neg: #f87171;
+    --total: #20252c;
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -656,3 +671,7 @@ body.desk dialog.sheet[open] { animation: panel-in .16s ease-out; }
 .b-dots.has:hover .tag-tip, tr.brow:focus-visible .b-dots.has .tag-tip { display: flex; }
 .tt-row { display: flex; align-items: center; gap: 8px; }
 .b-dots.has:hover i.dot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--tag) 40%, transparent); }
+.rail-ver.new { color: var(--accent); font-weight: 650; position: relative; }
+.rail-ver.new::after { content: ""; position: absolute; top: 2px; right: -8px; width: 7px; height: 7px; border-radius: 50%; background: #f5a524; }
+.update-row { background: color-mix(in srgb, #f5a524 10%, var(--card)); border-radius: 8px; padding: 12px !important; border-top: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

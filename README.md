@@ -96,6 +96,7 @@ Never port-forward this to the internet.
 | `MIRROR_DIR` | — | Folder that receives an encrypted copy on every save |
 | `MIRROR_DAYS` | `30` | Daily copies kept in `MIRROR_DIR` |
 | `SHARE_PRICES` | `on` | `off` stops the server fetching share prices from Yahoo Finance |
+| `UPDATE_CHECK` | `on` | `off` stops the server asking GitHub (every 6 hours) whether a newer version has been built |
 | `PORT` | `8443` | Listen port |
 
 The browser only allows the encryption API on HTTPS (or `localhost`). Plain `http://192.168.x.x` shows a "HTTPS required" page on purpose.

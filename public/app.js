@@ -457,6 +457,7 @@ function enterApp() {
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
   loadAbout();
+  setInterval(loadAbout, 6 * 60 * 60 * 1000);
   // Share prices: on opening, then every few minutes while the app is on screen.
   refreshQuotes();
   setInterval(() => { if (!document.hidden) refreshQuotes(); }, 60e3);
@@ -1068,8 +1069,8 @@ function rail() {
     h('div', { class: 'spacer' }),
     btn('settings', 'Settings', openSettings),
     btn('lock', 'Lock', () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); }),
-    SERVER.version ? h('button', { class: 'rail-ver', title: 'About this version', onclick: () => { setPane = 'about'; openSettings(); } },
-      SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version) : null);
+    SERVER.version ? h('button', { class: 'rail-ver' + (newerBuild() ? ' new' : ''), title: newerBuild() ? `v${newerBuild().version} is available` : 'About this version', onclick: () => { setPane = 'about'; openSettings(); } },
+      SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version, newerBuild() ? h('span', { class: 'sr-only' }, ' (update available)') : null) : null);
 }
 
 function deskContent() {
@@ -1295,7 +1296,8 @@ function itemSheet(id) {
         it.history?.length ? h('div', { class: 'history' },
           h('div', { class: 'label' }, 'Price history'),
           h('ul', {}, [...it.history].reverse().map((p) => h('li', {},
-            `Until ${new Date(p.date).toLocaleDateString('en-AU', { dateStyle: 'medium' })}: ${money(p.amount)} ${FREQ[p.freq].label.toLowerCase()}`)))) : null,
+            h('span', {}, `Until ${new Date(p.date).toLocaleDateString('en-AU', { dateStyle: 'medium' })}: ${money(p.amount)} ${FREQ[p.freq].label.toLowerCase()}`),
+            h('button', { type: 'button', class: 'icon', title: 'Remove this entry', 'aria-label': 'Remove this price-history entry', onclick: () => { it.history.splice(it.history.indexOf(p), 1); changed(); render(); } }, '✕'))))) : null,
         h('div', { class: 'sheet-actions' },
           h('button', { type: 'button', disabled: pos <= 0, onclick: () => move(-1) }, '↑ Move up'),
           h('button', { type: 'button', disabled: pos >= siblings.length - 1, onclick: () => move(1) }, '↓ Move down'),
@@ -2070,10 +2072,22 @@ function byTagCard() {
 
 // ---------------------------------------------------------------- settings
 
+const THEME_KEY = 'financevault:theme';
+const THEMES = [['system', 'Same as this device'], ['light', 'Light'], ['dark', 'Dark']];
+function applyTheme(t = localStorage.getItem(THEME_KEY) || 'system') {
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+}
+applyTheme();
+
 const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
 let setPane = 'signin';
 /** This server's build (from /api/about): version, commit, built, sharePrices. */
 let SERVER = {};
+/** The newer build the server knows of, if there is one. */
+const newerBuild = () => {
+  const n = (v) => parseInt(String(v || '').split('.')[1], 10);
+  return SERVER.latest && n(SERVER.latest.version) > n(SERVER.version) ? SERVER.latest : null;
+};
 const loadAbout = () => api('GET', '/about').then((a) => { SERVER = a; if (S.data) render(); if ($('settings').open) renderSettings(); }).catch(() => {});
 
 function openSettings() {
@@ -2280,6 +2294,11 @@ function renderSettings() {
             }), 'minutes')),
         bioRow(row)),
       card('This device', 'These only change the device you are using now.',
+        row('Theme', 'Light or dark. "Same as this device" follows your computer or phone.',
+          h('select', {
+            'aria-label': 'Theme', value: localStorage.getItem(THEME_KEY) || 'system',
+            onchange: (e) => { localStorage.setItem(THEME_KEY, e.target.value); applyTheme(e.target.value); },
+          }, THEMES.map(([k, label]) => h('option', { value: k }, label)))),
         row('Start screen', 'What opens after unlocking, e.g. straight into Log spending on a phone.',
           h('select', {
             id: 'start-screen', 'aria-label': 'Start screen', value: startScreen(),
@@ -2324,7 +2343,14 @@ function renderSettings() {
           h('a', { href: `https://github.com/rusty1256/FinanceVault/commit/${SERVER.commit}`, target: '_blank', rel: 'noopener' }, SERVER.commit)) : null,
         row('Share prices', SERVER.sharePrices === false ? 'Turned off on this server (SHARE_PRICES=off).' : 'From the ASX via Yahoo Finance, about 20 minutes delayed.',
           h('span', { class: 'set-value' }, SERVER.sharePrices === false ? 'Off' : 'On')),
-        row('Updates', 'Update the container on your server (Docker → Check for Updates) to get new versions.',
+        newerBuild()
+          ? h('div', { class: 'set-row update-row' },
+            h('div', { class: 'set-row-text' },
+              h('div', { class: 'set-row-title' }, `v${newerBuild().version} is available`),
+              h('div', { class: 'set-desc' }, 'On your server: Docker → Check for Updates → update FinanceVault. Your data is kept.')),
+            h('div', { class: 'set-row-control' }, h('a', { href: `https://github.com/rusty1256/FinanceVault/compare/${SERVER.commit}...main`, target: '_blank', rel: 'noopener' }, 'What\'s new')))
+          : row('Updates', SERVER.updateCheck === false ? 'Update checks are off on this server (UPDATE_CHECK=off).'
+            : SERVER.latest ? 'You have the newest version. To update later: Docker → Check for Updates on your server.' : 'Update the container on your server (Docker → Check for Updates) to get new versions.',
           h('a', { href: 'https://github.com/rusty1256/FinanceVault/commits/main', target: '_blank', rel: 'noopener' }, 'What\'s new'))),
       // Only inside the Android app, which provides window.FinanceVaultApp.
       APP?.openConnectionSettings ? card('Android app', null,
