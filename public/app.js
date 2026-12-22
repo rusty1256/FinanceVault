@@ -1069,7 +1069,7 @@ function phoneContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
   if (tab === 'stocks') return sharesPhone();
-  return [kpis(), spendCard(), upcomingCard()];
+  return [kpis(), sharesOverview(), spendCard(), upcomingCard()];
 }
 
 // ---- Desktop: a slim rail of views down the left, one view at a time (the same
@@ -1110,7 +1110,7 @@ function deskContent() {
   if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionCard), addSectionBar()];
   if (tab === 'plan') return [offsetCard(), accountsCard(), byTagCard()];
   if (tab === 'stocks') return [sharesCard()];
-  return [kpis(), spendCard(), upcomingCard()];
+  return [kpis(), sharesOverview(), spendCard(), upcomingCard()];
 }
 
 function sectionJump() {
@@ -1578,6 +1578,15 @@ function sharesKpis() {
     tile('Gain', gainEl(t.gain, t.gainPct), 'On the shares you hold'),
     tile('Today', gainEl(t.day, t.dayPct), 'Since yesterday\'s close'),
     tile('Sold + dividends', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
+}
+
+/** Shares totals on the Overview, when there are any holdings. */
+function sharesOverview() {
+  if (!S.data.shares.length) return null;
+  return h('section', { class: 'card', id: 'card-shares-sum' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Shares'), isPhone ? null : h('span', { class: 'muted small' }, quotesLine()),
+      h('div', { class: 'spacer' }), h('button', { class: 'link', onclick: () => setTab('stocks') }, 'Open Stocks →')),
+    h('div', { class: 'pad' }, sharesKpis()));
 }
 
 const sharesHeadButtons = () => [
