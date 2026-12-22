@@ -457,7 +457,8 @@ function enterApp() {
   startIdleWatch();
   setInterval(checkRemote, POLL_MS);
   loadAbout();
-  setInterval(loadAbout, 6 * 60 * 60 * 1000);
+  loadBackupHealth();
+  setInterval(() => { loadAbout(); loadBackupHealth(); }, 6 * 60 * 60 * 1000);
   // Share prices: on opening, then every few minutes while the app is on screen.
   refreshQuotes();
   setInterval(() => { if (!document.hidden) refreshQuotes(); }, 60e3);
@@ -740,7 +741,7 @@ function topbar() {
     h('button', { id: 'btn-undo', class: 'icon-btn', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', onclick: undo }, '↶'),
     h('button', { id: 'btn-redo', class: 'icon-btn', title: 'Redo (Ctrl+Y)', 'aria-label': 'Redo', onclick: redo }, '↷'),
     isPhone
-      ? h('button', { class: 'icon-btn', title: 'Settings', 'aria-label': 'Settings', onclick: openSettings }, '⚙')
+      ? h('button', { class: 'icon-btn' + (backupProblem() ? ' warn' : ''), title: backupProblem() ? 'Backups need attention' : 'Settings', 'aria-label': backupProblem() ? 'Settings (backups need attention)' : 'Settings', onclick: backupProblem() ? () => { setPane = 'backups'; openSettings(); } : openSettings }, '⚙')
       : h('button', { onclick: openSettings }, 'Settings'),
     h('button', { class: 'primary', onclick: () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); } }, 'Lock'));
 }
@@ -1100,7 +1101,11 @@ function rail() {
     h('button', { class: 'rail-add', title: addLabel, 'aria-label': addLabel, onclick: add }, '+'),
     TABS.map(([k, label]) => btn(k, label, () => setTab(k), tab === k)),
     h('div', { class: 'spacer' }),
-    btn('settings', 'Settings', openSettings),
+    (() => {
+      const b = btn('settings', 'Settings', backupProblem() ? () => { setPane = 'backups'; openSettings(); } : openSettings);
+      if (backupProblem()) { b.classList.add('warn'); b.title = 'Backups need attention'; b.append(h('span', { class: 'sr-only' }, ' (backups need attention)')); }
+      return b;
+    })(),
     btn('lock', 'Lock', () => { sessionStorage.setItem(MANUAL_LOCK_KEY, '1'); lock(); }),
     SERVER.version ? h('button', { class: 'rail-ver' + (newerBuild() ? ' new' : ''), title: newerBuild() ? `v${newerBuild().version} is available` : 'About this version', onclick: () => { setPane = 'about'; openSettings(); } },
       SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version, newerBuild() ? h('span', { class: 'sr-only' }, ' (update available)') : null) : null);
@@ -1982,7 +1987,7 @@ async function loadShareHistory(force = false) {
   SH.busy = true;
   try {
     await Promise.all(codes.map(async (c) => {
-      try { SH.hist[c] = await api('GET', '/history?code=' + encodeURIComponent(c)); } catch (e) { SH.hist[c] = { error: errorText(e) }; }
+      try { SH.hist[c] = await api('GET', '/price-history?code=' + encodeURIComponent(c)); } catch (e) { SH.hist[c] = { error: errorText(e) }; }
     }));
     SH.at = Date.now();
   } finally { SH.busy = false; }
@@ -2652,6 +2657,69 @@ function applyTheme(t = localStorage.getItem(THEME_KEY) || 'system') {
 }
 applyTheme();
 
+// ---- backup health (Settings → Backups & history). The server reports only times and counts.
+const LAST_DOWNLOAD_KEY = 'financevault:lastDownload';
+let BH = null;
+let BHat = 0;
+const loadBackupHealth = () => {
+  BHat = Date.now();
+  return api('GET', '/backup-health').then((b) => {
+    const was = backupProblem();
+    BH = b;
+    if (S.data && was !== backupProblem()) render();
+    if ($('settings').open && setPane === 'backups') renderSettings();
+  }).catch(() => {});
+};
+/** Something is wrong with the off-server copy (not merely "not set up"). */
+const backupProblem = () => Boolean(BH?.mirror?.enabled && (BH.mirror.error || (!BH.mirror.upToDate && BH.saved - BH.mirror.last > 10 * 60 * 1000)));
+const ago = (ms) => {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400 * 1.5) return plural(Math.round(s / 3600), 'hour') + ' ago';
+  return plural(Math.round(s / 86400), 'day') + ' ago';
+};
+const fmtBytes = (n) => (n == null ? '' : n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+const LOW_SPACE = 500e6;
+
+function backupHealthCard(card) {
+  if (!BH) return card('Backup health', null, h('p', { class: 'set-desc' }, 'Checking…'));
+  const m = BH.mirror;
+  const line = (state, title, text, action) => h('div', { class: 'bh-row ' + state },
+    h('span', { class: 'bh-mark', 'aria-hidden': 'true' }, state === 'ok' ? '✓' : state === 'bad' ? '!' : 'i'),
+    h('div', { class: 'bh-text' },
+      h('div', { class: 'set-row-title' }, title, h('span', { class: 'sr-only' }, state === 'ok' ? ' (fine)' : state === 'bad' ? ' (needs attention)' : '')),
+      h('div', { class: 'set-desc' }, text)),
+    action || null);
+  const retry = h('button', {
+    onclick: async (e) => {
+      e.target.disabled = true;
+      try { BH = await api('POST', '/backup-health/mirror'); } catch { /* shown on the next check */ }
+      render(); renderSettings();
+    },
+  }, 'Copy now');
+  const join = (parts) => dots(parts).join('');
+  let mirror;
+  if (!m.enabled) {
+    mirror = line('info', 'Off-server copy', 'Not set up. Map a folder that is synced somewhere else to /mirror and set MIRROR_DIR=/mirror, so a copy survives if this server fails.');
+  } else if (m.error) {
+    mirror = line('bad', 'Off-server copy', `Couldn't write to ${m.dir}${m.errorAt ? ` (since ${fmtDateTime(new Date(m.errorAt).toISOString())})` : ''}: ${m.error}`, retry);
+  } else if (!m.upToDate) {
+    mirror = line('bad', 'Off-server copy', m.last ? `Behind: the last copy was ${ago(m.last)} and changes since then aren't in it.` : 'No copy has been written yet.', retry);
+  } else {
+    mirror = line(m.free != null && m.free < LOW_SPACE ? 'bad' : 'ok', 'Off-server copy', join([`Up to date, copied ${ago(m.last)}`,
+      `${m.days} daily ${m.days === 1 ? 'copy' : 'copies'}${m.oldest ? ` back to ${fmtYmd(m.oldest)}` : ''}`,
+      m.free != null ? `${fmtBytes(m.free)} free` : null]));
+  }
+  const hs = BH.history;
+  const server = line(hs.free != null && hs.free < LOW_SPACE ? 'bad' : hs.count ? 'ok' : 'info', 'On the server',
+    join([`${plural(hs.count, 'earlier version')} kept (up to ${hs.keep})`, hs.newest ? `newest ${ago(hs.newest)}` : null, hs.free != null ? `${fmtBytes(hs.free)} free` : null]));
+  const last = Number(localStorage.getItem(LAST_DOWNLOAD_KEY)) || 0;
+  const dl = line(last && Date.now() - last < 90 * 86400000 ? 'ok' : 'info', 'Downloaded to this device',
+    last ? `Last ${ago(last)}.` : 'Not from this device yet. Download one now and then and keep it somewhere safe.');
+  return card('Backup health', 'Checked when you open this page. Only times and counts are read; nothing is decrypted.', server, mirror, dl);
+}
+
 const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
 let setPane = 'signin';
 /** This server's build (from /api/about): version, commit, built, sharePrices. */
@@ -2799,6 +2867,8 @@ function renderSettings() {
     const enc = await encryptJSON(S.dek, S.data);
     download(`financevault-backup-${today()}.json`,
       JSON.stringify({ app: 'financevault', format: 2, salt: S.me.salt, iterations: S.me.iterations, wrap: S.me.wrap, ...enc }), 'application/json');
+    localStorage.setItem(LAST_DOWNLOAD_KEY, String(Date.now()));
+    renderSettings();
   };
 
   const restore = async () => {
@@ -2892,7 +2962,9 @@ function renderSettings() {
 
     backups: () => {
       loadHistory();
+      if (Date.now() - BHat > 5000) loadBackupHealth();
       return [
+        backupHealthCard(card),
         card('Download a backup', 'Saves an encrypted copy to this device. It opens with the password you have when you make it.',
           h('div', { class: 'btn-row' }, h('button', { class: 'primary', onclick: backup }, 'Download encrypted backup'))),
         card('Restore a backup', 'Replaces everything with a backup file. Also takes files from the server\'s backups folder. You can undo it.',

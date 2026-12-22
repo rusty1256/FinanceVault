@@ -62,7 +62,11 @@ for (const [, [file]] of Object.entries(STATIC)) {
 // ---------------------------------------------------------------- storage
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
-if (MIRROR_DIR) fs.mkdirSync(MIRROR_DIR, { recursive: true });
+// The mirror folder may be missing or unwritable (an unmounted share): report it rather than stop.
+const mirrorState = { error: '', errorAt: 0 };
+if (MIRROR_DIR) {
+  try { fs.mkdirSync(MIRROR_DIR, { recursive: true }); } catch (e) { mirrorState.error = e.message; mirrorState.errorAt = Date.now(); console.error('[mirror] folder unusable:', e.message); }
+}
 
 let vault = null;
 if (fs.existsSync(VAULT_FILE)) vault = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8'));
@@ -95,15 +99,50 @@ function persist(next) {
   const text = JSON.stringify(next);
   writeAtomic(VAULT_FILE, text);
   vault = next;
-  if (MIRROR_DIR) {
-    try {
-      writeAtomic(path.join(MIRROR_DIR, 'vault.json'), text);
-      writeAtomic(path.join(MIRROR_DIR, `vault-${new Date().toISOString().slice(0, 10)}.json`), text);
-      prune(MIRROR_DIR, /^vault-\d{4}-\d{2}-\d{2}\.json$/, MIRROR_DAYS);
-    } catch (e) {
-      console.error('[mirror] write failed:', e.message);
-    }
+  copyToMirror(text);
+}
+
+/** Write the off-server copy. Returns true when it worked. */
+function copyToMirror(text) {
+  if (!MIRROR_DIR) return false;
+  try {
+    fs.mkdirSync(MIRROR_DIR, { recursive: true });
+    writeAtomic(path.join(MIRROR_DIR, 'vault.json'), text);
+    writeAtomic(path.join(MIRROR_DIR, `vault-${new Date().toISOString().slice(0, 10)}.json`), text);
+    prune(MIRROR_DIR, /^vault-\d{4}-\d{2}-\d{2}\.json$/, MIRROR_DAYS);
+    mirrorState.error = ''; mirrorState.errorAt = 0;
+    return true;
+  } catch (e) {
+    mirrorState.error = e.message; mirrorState.errorAt = Date.now();
+    console.error('[mirror] write failed:', e.message);
+    return false;
   }
+}
+
+const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+const freeBytes = (dir) => { try { const st = fs.statfsSync(dir); return st.bavail * st.bsize; } catch { return null; } };
+/** How the backups are doing, for Settings → Backups & history. No contents, only times and counts. */
+function backupHealth() {
+  const saved = mtime(VAULT_FILE);
+  const hist = fs.readdirSync(BACKUP_DIR).filter((f) => /^vault-.*\.json$/.test(f));
+  const out = {
+    saved, version: vault?.version ?? 0,
+    history: { count: hist.length, keep: KEEP_BACKUPS, newest: Math.max(0, ...hist.map((f) => mtime(path.join(BACKUP_DIR, f)))), free: freeBytes(DATA_DIR) },
+    mirror: { enabled: Boolean(MIRROR_DIR) },
+  };
+  if (MIRROR_DIR) {
+    let days = [];
+    try { days = fs.readdirSync(MIRROR_DIR).filter((f) => /^vault-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort(); } catch { /* reported below */ }
+    let mirrorVersion = null;
+    try { mirrorVersion = JSON.parse(fs.readFileSync(path.join(MIRROR_DIR, 'vault.json'), 'utf8')).version ?? null; } catch { /* none yet */ }
+    out.mirror = {
+      enabled: true, dir: MIRROR_DIR, last: mtime(path.join(MIRROR_DIR, 'vault.json')), version: mirrorVersion,
+      upToDate: mirrorVersion != null && mirrorVersion === (vault?.version ?? null),
+      days: days.length, keepDays: MIRROR_DAYS, oldest: days[0]?.slice(6, 16) || '', newest: days.at(-1)?.slice(6, 16) || '',
+      error: mirrorState.error, errorAt: mirrorState.errorAt, free: freeBytes(MIRROR_DIR),
+    };
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ setup code
@@ -468,7 +507,7 @@ async function api(req, res, url) {
     return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES, updateCheck: UPDATE_CHECK, latest: await latestVersion() });
   }
 
-  if (route === '/api/history' && method === 'GET') {
+  if (route === '/api/price-history' && method === 'GET') {
     if (!SHARE_PRICES) return send(res, 503, { error: 'Share prices are turned off on this server (SHARE_PRICES=off)' });
     const code = (url.searchParams.get('code') || '').toUpperCase();
     if (!/^[A-Z0-9]{1,6}$/.test(code)) return send(res, 400, { error: 'Bad share code' });
@@ -523,6 +562,15 @@ async function api(req, res, url) {
     persist({ ...vault, users: vault.users.filter((u) => u.id !== del[1]) });
     console.log('[auth] person removed');
     return send(res, 200, { users: publicUsers() });
+  }
+
+  if (route === '/api/backup-health' && method === 'GET') {
+    return send(res, 200, backupHealth());
+  }
+  if (route === '/api/backup-health/mirror' && method === 'POST') {
+    if (!MIRROR_DIR) return send(res, 400, { error: 'No mirror folder is set (MIRROR_DIR)' });
+    copyToMirror(JSON.stringify(vault));
+    return send(res, 200, backupHealth());
   }
 
   if (route === '/api/history' && method === 'GET') {

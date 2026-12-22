@@ -802,3 +802,15 @@ table.mini-table { width: 100%; table-layout: fixed; border-collapse: collapse; 
 .mini-table tbody tr:hover, .mini-table tbody tr:focus-visible { background: var(--hover, rgba(127,127,127,.08)); }
 .mh-code { font-weight: 650; }
 .mh-name { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- v17: backup health ---------- */
+.bh-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.bh-row:first-of-type { border-top: 0; }
+.bh-text { flex: 1; min-width: 0; }
+.bh-mark { flex: none; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+.bh-row.ok .bh-mark { background: color-mix(in srgb, var(--pos) 20%, transparent); color: var(--pos); }
+.bh-row.bad .bh-mark { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.bh-row.info .bh-mark { background: var(--line); color: var(--muted); font-style: italic; }
+.rail-btn.warn, .icon-btn.warn { position: relative; }
+.rail-btn.warn::after, .icon-btn.warn::after { content: ""; position: absolute; top: 4px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.icon-btn.warn::after { top: 2px; right: 2px; }

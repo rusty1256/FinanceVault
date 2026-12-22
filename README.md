@@ -89,6 +89,7 @@ Never port-forward this to the internet.
 
 - `/data/vault.json` is the live vault. `/data/backups/` holds the last 30 versions (this is the in-app History). Everything is encrypted.
 - **Get a copy off the server.** Map a folder that is synced elsewhere (a cloud-sync share, another machine, or a USB drive) to `/mirror` and set `MIRROR_DIR=/mirror`. Every save writes `vault.json` plus one dated copy per day (the last 30 days are kept). The files are encrypted, so any cloud storage is fine. The Appdata Backup plugin covering `appdata/financevault` works too.
+- **Backup health.** Settings → Backups & history shows how many earlier versions the server holds, whether the mirror copy is up to date (or why it failed, with **Copy now** to retry), free space, and when you last downloaded a backup on that device. If the mirror stops working, a dot appears on Settings.
 - **Settings → Download encrypted backup** saves a portable copy. **Settings → Restore** accepts that file, a file from `/data/backups`, or one from the mirror folder.
 
 ## Configuration
