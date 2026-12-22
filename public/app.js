@@ -855,6 +855,7 @@ function budgetBar() {
   return h('div', { class: 'budget-bar' },
     sectionJump(),
     h('div', { class: 'bb-tools' },
+      (() => { const n = reviewList().length; return n ? h('button', { class: 'rv-btn', onclick: openReview, title: 'Items more than 10% off their budget' }, `Review (${n})`) : null; })(),
       h('input', {
         type: 'search', class: 'bb-find', placeholder: 'Find an item…', 'aria-label': 'Find an item', dataset: { k: 'budget-find' }, value: budgetFind,
         oninput: (e) => { budgetFind = e.target.value; render({ keepTyping: true }); },
@@ -1059,7 +1060,7 @@ function setTab(t) {
 }
 
 function phoneContent() {
-  if (tab === 'budget') return [tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()];
+  if (tab === 'budget') return [reviewNudge('rv-nudge-phone'), tagLegend(), ...S.data.sections.map(sectionPhone), addSectionBar()].filter(Boolean);
   if (tab === 'plan') return [offsetPhone(), accountsPhone(), byTagPhone()];
   if (tab === 'stocks') return [sharesPhone(), dividendCard(), valueCard(), taxCard()];
   return overviewCards();
@@ -1821,7 +1822,8 @@ function whereCard() {
         h('div', { class: 'sp-line' }, h('span', {}, r.name),
           h('span', { class: 'sp-fig' }, r.spent > 0.005 ? money(r.spent) : '$0', r.budget ? h('span', { class: 'muted' }, ` / ${money(r.budget)}`) : null)),
         bar(r.spent, r.budget)))
-      : h('p', { class: 'muted small' }, 'Add items to your budget and log spending to see it here.')));
+      : h('p', { class: 'muted small' }, 'Add items to your budget and log spending to see it here.')),
+    reviewNudge('card-foot'));
 }
 
 let dueDays = 14;
@@ -3002,6 +3004,128 @@ function taxCard() {
       h('div', { class: 'spacer' }), h('button', { onclick: openTaxReport }, 'Open tax report')),
     h('p', { class: 'pad small' }, dots([`Dividends ${r.d.cash ? money(r.d.cash) : '$0'}`, `franking credits ${r.d.credits ? money(r.d.credits) : '$0'}`, r.sales.length ? `net capital gain ${money(r.cg.net)}` : 'no shares sold']).join(''),
       r.d.unknown ? h('span', { class: 'tax-warn' }, ` · ${plural(r.d.unknown, 'dividend')} without a franked %`) : null));
+}
+
+// ---- Review your budget: items whose real average (last 12 months) is more than 10% off the budget.
+
+const REVIEW_PCT = 10;
+const REVIEW_MIN_LOGS = 3;
+/** Each item worth a look: { s, it, st, logs, target (in the item's own frequency), diffYear, over }. */
+function reviewList() {
+  const from = isoDate(new Date(new Date().getFullYear() - 1, new Date().getMonth(), new Date().getDate() + 1));
+  const counts = new Map();
+  for (const e of S.data.entries) if (e.item && e.date >= from) counts.set(e.item, (counts.get(e.item) || 0) + 1);
+  const out = [];
+  for (const s of S.data.sections) for (const it of s.items) {
+    if (it.fixed || excludedBy(it) || (counts.get(it.id) || 0) < REVIEW_MIN_LOGS) continue;
+    const st = statsFor(it);
+    if (!st || !(st.avg > 0)) continue;
+    const off = st.budget > 0 ? Math.abs(st.avg - st.budget) / st.budget * 100 : Infinity;
+    if (off <= REVIEW_PCT) continue;
+    // "Keep" hides it until the average moves another 10%.
+    const k = it.reviewKeep;
+    if (k && k.per === st.per && k.avg > 0 && Math.abs(st.avg - k.avg) / k.avg * 100 <= REVIEW_PCT) continue;
+    const target = amountFromAverage(st.avg, st.per, it.freq);
+    out.push({ s, it, st, logs: counts.get(it.id), target, over: st.avg > st.budget,
+      diffYear: (st.avg - st.budget) * FREQ[st.per].per, change: toYearly(target, it.freq) - toYearly(Number(it.amount) || 0, it.freq) });
+  }
+  return out.sort((a, b) => Math.abs(b.diffYear) - Math.abs(a.diffYear));
+}
+
+const RV = { filter: 'all', ticked: new Set() };
+function reviewDialog() {
+  let d = $('reviewdlg');
+  if (!d) {
+    d = h('dialog', { id: 'reviewdlg', class: 'wide-dlg' },
+      h('form', { method: 'dialog', class: 'dialog-head' }, h('h2', {}, 'Review your budget'),
+        h('span', { class: 'muted small rv-sub' }, 'Against the last 12 months of logged spending'),
+        h('button', { class: 'icon', 'aria-label': 'Close' }, '✕')),
+      h('div', { id: 'review-body' }));
+    document.body.append(d);
+  }
+  return d;
+}
+function openReview() {
+  RV.filter = 'all';
+  RV.ticked = new Set(reviewList().filter((r) => r.over).map((r) => r.it.id));
+  renderReview();
+  reviewDialog().showModal();
+}
+const PER_SHORT = { weekly: 'wk', fortnightly: 'fn', monthly: 'mo', quarterly: 'qtr', halfyearly: '6mo', yearly: 'yr', daily: 'day' };
+const perAmt = (n, freq) => `${money(n)} / ${PER_SHORT[freq] || freq}`;
+
+function useAverage(rows) {
+  for (const r of rows) { setAmount(r.it, r.target); delete r.it.reviewKeep; }
+  changed(); render(); renderReview();
+  setStatus(rows.length === 1 ? `${rows[0].it.name || 'Item'} now budgets ${perAmt(rows[0].target, rows[0].it.freq)}` : `Updated ${plural(rows.length, 'budget')}`, 'ok');
+}
+function keepBudget(r) {
+  r.it.reviewKeep = { avg: Math.round(r.st.avg * 100) / 100, per: r.st.per };
+  RV.ticked.delete(r.it.id);
+  changed(); render(); renderReview();
+}
+
+function renderReview() {
+  const body = $('review-body') || (reviewDialog(), $('review-body'));
+  const all = reviewList();
+  const list = all.filter((r) => RV.filter === 'all' || (RV.filter === 'over' ? r.over : !r.over));
+  const ticked = all.filter((r) => RV.ticked.has(r.it.id));
+  const now = spendYearly() / 12;
+  const next = now + ticked.reduce((t, r) => t + r.change, 0) / 12;
+  const delta = next - now;
+  if (!all.length) {
+    body.replaceChildren(h('div', { class: 'bank-start' },
+      h('p', {}, 'Nothing to review: every item you log is within 10% of its budget.'),
+      h('p', { class: 'muted small' }, `Items need at least ${REVIEW_MIN_LOGS} logs in the last 12 months. Fixed-price items aren't included.`)));
+    return;
+  }
+  const chip = (k, label) => h('button', { class: 'chip-btn' + (RV.filter === k ? ' on' : ''), 'aria-pressed': String(RV.filter === k), onclick: () => { RV.filter = k; renderReview(); } }, label);
+  const nOver = all.filter((r) => r.over).length;
+  const tick = (r) => h('input', {
+    type: 'checkbox', 'aria-label': `Update ${r.it.name || 'item'}`, checked: RV.ticked.has(r.it.id),
+    onchange: (e) => { if (e.target.checked) RV.ticked.add(r.it.id); else RV.ticked.delete(r.it.id); renderReview(); },
+  });
+  const pctOf = (r) => (r.st.budget > 0 ? ` (${Math.round(Math.abs(r.st.pct))}%)` : '');
+  const diffEl = (r) => h('span', { class: r.over ? 'rv-over' : 'pos' }, `${r.over ? '▲' : '▼'} ${money(Math.abs(r.diffYear)).replace('.00', '')}`, h('span', { class: 'small' }, pctOf(r)));
+  const useBtn = (r) => h('button', { class: r.over ? 'primary' : 'outline', onclick: () => useAverage([r]) }, `Use ${money(r.target)}`);
+  const keepBtn = (r) => h('button', { onclick: () => keepBudget(r) }, 'Keep');
+  const where = (r) => `${r.s.name || 'Untitled'} · logged ${plural(r.logs, 'time')}`;
+  const rows = isPhone
+    ? h('div', { class: 'rv-cards' }, list.map((r) => h('div', { class: 'rv-card' },
+      h('label', { class: 'rv-card-head' }, tick(r), h('span', { class: 'rv-name' }, h('strong', {}, r.it.name || 'Untitled'), h('span', { class: 'muted small' }, where(r))),
+        h('span', { class: (r.over ? 'rv-over' : 'pos') + ' rv-pct' }, r.st.budget > 0 ? `${r.over ? '▲' : '▼'} ${Math.round(Math.abs(r.st.pct))}%` : 'No budget')),
+      h('div', { class: 'rv-line' }, h('span', { class: 'muted' }, Number(r.it.amount) > 0 ? `Budget ${perAmt(Number(r.it.amount), r.it.freq)}` : 'No budget yet'), h('span', {}, 'Average ', h('strong', {}, perAmt(r.target, r.it.freq)))),
+      h('div', { class: 'muted small' }, `${money(Math.abs(r.diffYear))} a year ${r.over ? 'more' : 'less'} than budgeted`),
+      h('div', { class: 'rv-btns' }, useBtn(r), keepBtn(r)))))
+    : h('div', { class: 'table-wrap rv-wrap' }, h('table', { class: 'rv-table' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Update')), h('th', { scope: 'col' }, 'Item'), h('th', { scope: 'col', class: 'num' }, 'Budget'),
+        h('th', { scope: 'col', class: 'num' }, 'Your average'), h('th', { scope: 'col', class: 'num' }, 'Difference a year'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Action')))),
+      h('tbody', {}, list.map((r) => h('tr', {},
+        h('td', {}, tick(r)),
+        h('td', {}, h('div', {}, r.it.name || 'Untitled'), h('div', { class: 'muted small' }, where(r))),
+        h('td', { class: 'num' }, Number(r.it.amount) > 0 ? perAmt(Number(r.it.amount), r.it.freq) : 'None'),
+        h('td', { class: 'num' }, h('strong', {}, money(r.target)), ` / ${PER_SHORT[r.it.freq]}`),
+        h('td', { class: 'num' }, diffEl(r)),
+        h('td', { class: 'rv-act' }, useBtn(r), keepBtn(r)))))));
+  body.replaceChildren(
+    h('div', { class: 'bank-bar rv-bar' },
+      h('p', { class: 'rv-sum' }, h('strong', {}, plural(all.length, 'item')), ` ${all.length === 1 ? 'is' : 'are'} more than ${REVIEW_PCT}% off ${all.length === 1 ? 'its' : 'their'} budget. `,
+        ticked.length ? ['Using the averages for the ticked ones would take your monthly budget from ', h('strong', {}, money(now)), ' to ', h('strong', {}, money(next)), ' ',
+          h('span', { class: delta > 0 ? 'rv-over' : 'pos' }, `(${delta > 0 ? '+' : '−'}${money(Math.abs(delta)).replace('−', '')} a month)`), '.'] : 'Tick the ones to update.'),
+      h('div', { class: 'rv-chips', role: 'group', 'aria-label': 'Show' }, chip('all', `All ${all.length}`), chip('over', `Over budget ${nOver}`), chip('under', `Under budget ${all.length - nOver}`))),
+    list.length ? rows : h('p', { class: 'muted small pad' }, 'None in this group.'),
+    h('div', { class: 'bank-foot' },
+      h('p', { class: 'muted small' }, `Fixed-price items, and items logged fewer than ${REVIEW_MIN_LOGS} times, aren't listed. You can undo any change.`),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'primary', disabled: !ticked.length, onclick: () => useAverage(ticked) }, ticked.length ? `Use averages for ${ticked.length} ticked` : 'Nothing ticked')));
+}
+
+/** "6 items are more than 10% off their budget · Review", or nothing. */
+function reviewNudge(cls = '') {
+  const n = reviewList().length;
+  if (!n) return null;
+  return h('p', { class: 'small rv-nudge ' + cls }, `${plural(n, 'item')} ${n === 1 ? 'is' : 'are'} more than ${REVIEW_PCT}% off ${n === 1 ? 'its' : 'their'} budget · `,
+    h('button', { class: 'link small', onclick: openReview }, 'Review'));
 }
 
 const SET_PANES = [['signin', 'Sign-in & people'], ['prefs', 'Preferences'], ['tags', 'Tags'], ['backups', 'Backups & history'], ['data', 'Import & export'], ['about', 'About']];
