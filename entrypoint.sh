@@ -28,7 +28,7 @@ if [ -n "$NEED_CERT" ]; then
   if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
       -subj "/CN=financevault" -addext "subjectAltName=$SAN" \
       -keyout "$DATA_DIR/tls/key.pem.tmp" -out "$DATA_DIR/tls/cert.pem.tmp" 2>/tmp/openssl.err; then
-    echo "[tls] ERROR: could not create the certificate. Check TLS_SAN (e.g. 10.10.10.10,finance.home)." >&2
+    echo "[tls] ERROR: could not create the certificate. Check TLS_SAN (e.g. 192.168.1.10,tower.local)." >&2
     cat /tmp/openssl.err >&2
     rm -f "$DATA_DIR/tls/key.pem.tmp" "$DATA_DIR/tls/cert.pem.tmp"
     exit 1
