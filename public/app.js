@@ -447,7 +447,8 @@ const startScreen = () => (START_OPTIONS.some(([k]) => k === localStorage.getIte
 function enterApp() {
   $('gate').hidden = true;
   $('app').hidden = false;
-  const start = location.hash === '#log' ? 'log' : startScreen();
+  const start = location.hash === '#log' ? 'log' : location.hash === '#stocks' ? 'stocks' : startScreen();
+  if (location.hash === '#stocks') history.replaceState(null, '', location.pathname + location.search);
   if (start === 'log') tab = 'overview';
   else if (start !== 'last') tab = start;
   render();
@@ -459,6 +460,13 @@ function enterApp() {
   setInterval(() => { if (!document.hidden) refreshQuotes(); }, 60e3);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkRemote(); refreshQuotes(); } });
   document.addEventListener('keydown', onKey);
+  // The Android widget opens the Stocks tab with #stocks.
+  addEventListener('hashchange', () => {
+    if (location.hash !== '#stocks') return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if ($('sheet').open) $('sheet').close();
+    setTab('stocks');
+  });
 }
 
 async function lock() {
@@ -632,6 +640,7 @@ function render({ keepTyping = false } = {}) {
       : h('button', { class: 'fab', title: 'Log spending', 'aria-label': 'Log spending', onclick: () => openLog() }, '+'),
     isPhone ? tabBar() : null].filter(Boolean));
   if (S.sheet && $('sheet').open) renderSheet();
+  pushWidget();
   updateUndoButtons();
   positionTagPicker();
   if (focus) {
@@ -1439,6 +1448,24 @@ function sharesTotals() {
   t.dayPct = t.prev > 0 ? (t.day / t.prev) * 100 : null;
   t.banked = t.realised + t.divs;
   return t;
+}
+
+// The Android app's home-screen widget shows these totals. It can't work them out
+// itself (the vault is encrypted), so the page hands them over whenever they change.
+let widgetSent = '';
+function pushWidget() {
+  if (typeof APP?.sharesSummary !== 'function') return;
+  const t = sharesTotals();
+  const times = S.data.shares.map((x) => quotes[x.code]?.time).filter(Boolean);
+  const r = (n) => Math.round((n || 0) * 100) / 100;
+  const json = JSON.stringify({
+    count: S.data.shares.filter((x) => statsOf(x).units > 0).length, priced: t.priced,
+    value: r(t.value), cost: r(t.pricedCost), gain: r(t.gain), gainPct: r(t.gainPct), day: r(t.day), dayPct: r(t.dayPct),
+    sold: r(t.banked), at: times.length ? Math.max(...times) : 0,
+  });
+  if (json === widgetSent) return;
+  widgetSent = json;
+  try { APP.sharesSummary(json); } catch { /* older app */ }
 }
 
 function quotesLine() {
