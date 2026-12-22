@@ -1460,7 +1460,7 @@ function sharesKpis() {
     tile('Worth now', t.priced ? money(t.value) : '–', t.missing ? `${plural(t.missing, 'holding')} without a price` : `You paid ${money(t.cost)}`),
     tile('Gain', gainEl(t.gain, t.gainPct), 'On the shares you hold'),
     tile('Today', gainEl(t.day, t.dayPct), 'Since yesterday\'s close'),
-    tile('Banked', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
+    tile('Sold + dividends', h('span', { class: gainCls(t.banked) }, signed(t.banked)), `Sales ${signed(t.realised)} · dividends ${money(t.divs)}`));
 }
 
 const sharesHeadButtons = () => [
@@ -1484,7 +1484,7 @@ function sharesCard() {
     rows.length ? [
       h('div', { class: 'pad' }, sharesKpis()),
       h('div', { class: 'table-wrap' }, h('table', { class: 'shares-table' },
-        h('thead', {}, h('tr', {}, ['Code', 'Units', 'Avg cost', 'Price', 'Today', 'Worth', 'Gain', 'Banked'].map((c, i) => h('th', { class: i ? 'num' : '' }, c)))),
+        h('thead', {}, h('tr', {}, ['Code', 'Units', 'Avg cost', 'Price', 'Today', 'Worth', 'Gain', 'Sold + dividends'].map((c, i) => h('th', { class: i ? 'num' : '' }, c)))),
         h('tbody', {}, rows.map(({ x, st }) => h('tr', { class: 'sh-row' + (st.units ? '' : ' sold-out'), tabindex: '0', onclick: () => openSheet(holdingSheet(x.id)), onkeydown: (e) => { if (e.key === 'Enter') openSheet(holdingSheet(x.id)); } },
           h('td', {}, h('strong', {}, x.code || '?'), h('span', { class: 'muted small sh-name' }, (x.name || quotes[x.code]?.error || ''))),
           h('td', { class: 'num' }, st.units ? fmtUnits(st.units) : 'sold'),
@@ -1514,7 +1514,7 @@ function sharesPhone() {
             h('span', { class: 'pi-sub' }, st.units ? `${fmtUnits(st.units)} units · paid ${sharePrice(st.avg)}` : 'Sold', x.name ? ` · ${x.name}` : '')),
           h('span', { class: 'pi-fig' },
             h('span', { class: 'pi-amt' }, st.units ? money(st.value ?? st.cost) : (st.banked ? signed(st.banked) : '–')),
-            h('span', { class: 'pi-sub' }, st.units ? gainEl(st.gain, st.gainPct) : 'banked', st.units && st.dayPct != null ? h('span', { class: 'muted' }, ` · today ${pctText(st.dayPct)}`) : null)))))]
+            h('span', { class: 'pi-sub' }, st.units ? gainEl(st.gain, st.gainPct) : 'sold + dividends', st.units && st.dayPct != null ? h('span', { class: 'muted' }, ` · today ${pctText(st.dayPct)}`) : null)))))]
         : sharesEmpty(),
       h('p', { class: 'muted small pad' }, quotesLine())),
   ];
