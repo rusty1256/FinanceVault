@@ -13,12 +13,17 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const tls = require('tls');
 
 const PORT = parseInt(process.env.PORT || '8443', 10);
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const TLS_MODE = (process.env.TLS || 'self-signed').toLowerCase(); // self-signed | custom | off
 const TLS_CERT = process.env.TLS_CERT || path.join(DATA_DIR, 'tls', 'cert.pem');
 const TLS_KEY = process.env.TLS_KEY || path.join(DATA_DIR, 'tls', 'key.pem');
+// Optional: the server's Tailscale (ts.net) certificate. When present, it is shown to
+// anyone asking for that name, so the app can use the home address directly.
+const TS_CERT = path.join(DATA_DIR, 'tls', 'tailscale.crt');
+const TS_KEY = path.join(DATA_DIR, 'tls', 'tailscale.key');
 const TRUST_PROXY = (process.env.TRUST_PROXY || 'false').toLowerCase() === 'true';
 const KEEP_BACKUPS = Math.max(1, parseInt(process.env.KEEP_BACKUPS || '30', 10));
 const MIRROR_DIR = process.env.MIRROR_DIR || '';
@@ -539,7 +544,8 @@ async function api(req, res, url) {
   }
 
   if (route === '/api/about' && method === 'GET') {
-    return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES, updateCheck: UPDATE_CHECK, latest: await latestVersion() });
+    return send(res, 200, { ...BUILD, sharePrices: SHARE_PRICES, updateCheck: UPDATE_CHECK, latest: await latestVersion(),
+      tsCert: tsCert.ctx ? { names: tsCert.names, validTo: tsCert.validTo } : null });
   }
 
   if (route === '/api/price-history' && method === 'GET') {
@@ -684,12 +690,38 @@ function handler(req, res) {
   res.end(req.method === 'HEAD' ? undefined : staticCache[entry[0]]);
 }
 
+// The ts.net certificate is renewed every couple of months; pick up new files by itself.
+const tsCert = { ctx: null, names: [], validTo: '', stamp: '' };
+function loadTsCert() {
+  let stamp = '';
+  try { stamp = fs.statSync(TS_CERT).mtimeMs + ':' + fs.statSync(TS_KEY).mtimeMs; } catch { /* not there */ }
+  if (stamp === tsCert.stamp) return;
+  tsCert.stamp = stamp;
+  if (!stamp) { if (tsCert.ctx) console.log('[tls] Tailscale certificate removed'); Object.assign(tsCert, { ctx: null, names: [], validTo: '' }); return; }
+  try {
+    const cert = fs.readFileSync(TS_CERT), key = fs.readFileSync(TS_KEY);
+    const x = new crypto.X509Certificate(cert);
+    const names = (x.subjectAltName || '').split(',').map((s) => s.trim()).filter((s) => s.startsWith('DNS:')).map((s) => s.slice(4).toLowerCase());
+    Object.assign(tsCert, { ctx: tls.createSecureContext({ cert, key, minVersion: 'TLSv1.2' }), names, validTo: new Date(x.validTo).toISOString() });
+    console.log(`[tls] Tailscale certificate for ${names.join(', ')} (valid until ${tsCert.validTo.slice(0, 10)})`);
+  } catch (e) {
+    Object.assign(tsCert, { ctx: null, names: [], validTo: '' });
+    console.error('[tls] could not use the Tailscale certificate:', e.message);
+  }
+}
+
 let server;
 if (TLS_MODE === 'off') {
   server = http.createServer(handler);
   console.warn('[tls] TLS is OFF. Only do this behind an HTTPS reverse proxy (or for localhost testing).');
 } else {
-  server = https.createServer({ cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY), minVersion: 'TLSv1.2' }, handler);
+  loadTsCert();
+  setInterval(loadTsCert, 10 * 60 * 1000).unref();
+  server = https.createServer({
+    cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY), minVersion: 'TLSv1.2',
+    // Asked for by its ts.net name: the Tailscale certificate. Otherwise (an IP address) the usual one.
+    SNICallback: (name, cb) => cb(null, tsCert.ctx && tsCert.names.includes(String(name).toLowerCase()) ? tsCert.ctx : undefined),
+  }, handler);
 }
 server.headersTimeout = 20e3;
 server.requestTimeout = 60e3;

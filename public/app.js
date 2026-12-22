@@ -3449,6 +3449,8 @@ function renderSettings() {
           h('strong', { class: 'set-value' }, SERVER.version ? (SERVER.version === 'dev' ? 'dev' : 'v' + SERVER.version) : '…')),
         SERVER.commit ? row('Change', 'The exact code this server is running.',
           h('a', { href: `https://github.com/rusty1256/FinanceVault/commit/${SERVER.commit}`, target: '_blank', rel: 'noopener' }, SERVER.commit)) : null,
+        SERVER.tsCert ? row('Tailscale certificate', `For ${SERVER.tsCert.names[0]}. Lets the Android app skip Tailscale on your home Wi-Fi.`,
+          h('span', { class: 'set-value' }, 'Until ' + new Date(SERVER.tsCert.validTo).toLocaleDateString('en-AU', { dateStyle: 'medium' }))) : null,
         row('Share prices', SERVER.sharePrices === false ? 'Turned off on this server (SHARE_PRICES=off).' : 'From the ASX via Yahoo Finance, about 20 minutes delayed.',
           h('span', { class: 'set-value' }, SERVER.sharePrices === false ? 'Off' : 'On')),
         newerBuild()

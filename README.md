@@ -85,6 +85,16 @@ The self-signed certificate works, but browsers warn about it and password manag
   tailscale serve --bg --https=443 https+insecure://localhost:8443
   ```
   Open `https://<unraid-machine-name>.<tailnet>.ts.net` from any device on your tailnet.
+
+  **Skip Tailscale at home (Android app).** Give FinanceVault the same ts.net certificate, and the app can go straight to `<server-ip>:8443` on your home Wi-Fi (set it as the app's *Address on your home network*). FinanceVault shows that certificate only to connections asking for the ts.net name; browsers opening `https://<server-ip>:8443` still get the usual one. In the **User Scripts** plugin, add a script scheduled **Daily** (and run it once now):
+  ```sh
+  #!/bin/bash
+  NAME=<unraid-machine-name>.<tailnet>.ts.net
+  DIR=/mnt/user/appdata/financevault/tls
+  tailscale cert --cert-file "$DIR/tailscale.crt" --key-file "$DIR/tailscale.key" "$NAME"
+  chown 1000:1000 "$DIR/tailscale.crt" "$DIR/tailscale.key"
+  ```
+  `tailscale cert` only fetches a new certificate when the old one is close to expiring, and FinanceVault picks up new files within 10 minutes. Settings → About shows the certificate it is using.
 - **Reverse proxy** (SWAG / Nginx Proxy Manager) with a real certificate on a local domain. Set `TLS=off` and `TRUST_PROXY=true`, and don't publish the container's port. If you do this, the proxy is the only HTTPS layer, so keep it on your LAN or VPN.
 
 Never port-forward this to the internet.
