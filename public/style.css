@@ -792,3 +792,13 @@ body.phone .hs-total { border-top: 0; padding-top: 0; }
 body.phone .ov-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 body.phone .chart-table th, body.phone .chart-table td { padding-left: 6px; padding-right: 6px; }
 .hs-row > .muted { white-space: nowrap; }
+.mini-holdings { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
+table.mini-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.mini-table th, .mini-table td { padding: 6px 0 6px 6px; text-align: left; font-weight: 400; background: none; color: inherit; border: 0; }
+.mini-table th:first-child { padding-left: 0; width: 34%; }
+.mini-table thead th { font-size: 12px; color: var(--muted); padding-top: 4px; padding-bottom: 4px; }
+.mini-table .num { text-align: right; white-space: nowrap; }
+.mini-table tbody tr { cursor: pointer; border-top: 1px solid var(--line); }
+.mini-table tbody tr:hover, .mini-table tbody tr:focus-visible { background: var(--hover, rgba(127,127,127,.08)); }
+.mh-code { font-weight: 650; }
+.mh-name { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

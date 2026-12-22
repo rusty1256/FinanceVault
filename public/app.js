@@ -1859,7 +1859,28 @@ function sharesOverview() {
       h('div', { class: 'mini-day' }, gainEl(t.day, t.dayPct), h('span', { class: 'muted' }, ' today')),
       h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Gain on shares held'), gainEl(t.gain, t.gainPct)),
       Math.abs(t.banked) >= 0.005 ? h('div', { class: 'hs-row' }, h('span', { class: 'muted' }, 'Sold + dividends'), h('span', { class: gainCls(t.banked) }, signed(t.banked))) : null,
+      holdingsMini(),
       h('p', { class: 'muted small' }, quotesLine())));
+}
+
+/** Each holding you still have: what it's worth, today's move and the gain since you bought. */
+const MINI_MAX = 8;
+function holdingsMini() {
+  const rows = S.data.shares.map((x) => ({ x, st: statsOf(x) })).filter((r) => r.st.units > 0)
+    .sort((a, b) => (b.st.value ?? -1) - (a.st.value ?? -1));
+  if (!rows.length) return null;
+  const pct = (n, p) => h('span', { class: gainCls(n) }, n == null ? '–' : pctText(p) || '0.00%');
+  const tip = (r) => [r.x.name || r.x.code, r.st.day != null ? `today ${signed(r.st.day)}` : null, r.st.gain != null ? `gain ${signed(r.st.gain)}` : null].filter(Boolean).join(' · ');
+  return h('div', { class: 'mini-holdings' },
+    h('table', { class: 'mini-table' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Holding'), h('th', { scope: 'col', class: 'num' }, 'Worth'),
+        h('th', { scope: 'col', class: 'num' }, 'Today'), h('th', { scope: 'col', class: 'num' }, 'Overall'))),
+      h('tbody', {}, rows.slice(0, MINI_MAX).map((r) => h('tr', { title: tip(r), tabindex: '0', onclick: () => openSheet(holdingSheet(r.x.id)), onkeydown: (e) => { if (e.key === 'Enter') openSheet(holdingSheet(r.x.id)); } },
+        h('th', { scope: 'row' }, h('div', { class: 'mh-code' }, r.x.code), r.x.name ? h('div', { class: 'mh-name' }, r.x.name) : null),
+        h('td', { class: 'num' }, r.st.value != null ? money(r.st.value) : '–'),
+        h('td', { class: 'num' }, pct(r.st.day, r.st.dayPct)),
+        h('td', { class: 'num' }, pct(r.st.gain, r.st.gainPct)))))),
+    rows.length > MINI_MAX ? h('button', { class: 'link small', onclick: () => setTab('stocks') }, `and ${rows.length - MINI_MAX} more on Stocks`) : null);
 }
 
 /** The Overview's cards, the same on a computer and a phone (a phone stacks the grid). */
