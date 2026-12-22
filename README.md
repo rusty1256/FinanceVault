@@ -86,7 +86,7 @@ The self-signed certificate works, but browsers warn about it and password manag
   ```
   Open `https://<unraid-machine-name>.<tailnet>.ts.net` from any device on your tailnet.
 
-  **Skip Tailscale at home (Android app).** Give FinanceVault the same ts.net certificate, and the app can go straight to `<server-ip>:8443` on your home Wi-Fi (set it as the app's *Address on your home network*). FinanceVault shows that certificate only to connections asking for the ts.net name; browsers opening `https://<server-ip>:8443` still get the usual one. In the **User Scripts** plugin, add a script scheduled **Daily** (and run it once now):
+  **Skip Tailscale at home (Android app).** Set the app's *Address on your home network* to `<server-ip>:8443`: on your home Wi-Fi it goes straight there, and asks you once to trust FinanceVault's own certificate. Optional: give FinanceVault the same ts.net certificate and there's no trust prompt; the app can then go straight to `<server-ip>:8443` on your home Wi-Fi (set it as the app's *Address on your home network*). FinanceVault shows that certificate only to connections asking for the ts.net name; browsers opening `https://<server-ip>:8443` still get the usual one. In the **User Scripts** plugin, add a script scheduled **Daily** (and run it once now):
   ```sh
   #!/bin/bash
   NAME=<unraid-machine-name>.<tailnet>.ts.net

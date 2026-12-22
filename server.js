@@ -295,7 +295,8 @@ function securityHeaders(res) {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Cache-Control', 'no-store');
-  if (TLS_MODE !== 'off') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  // No Strict-Transport-Security: the server has no plain-http side, and HSTS would stop
+  // the Android app accepting the server's own certificate at its home address.
 }
 
 function send(res, status, obj) {
